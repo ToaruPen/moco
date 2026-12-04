@@ -3046,11 +3046,11 @@ def _approval_members(
         return None
     contracts: dict[str, _ValueContract] = {}
     for name, raw_member in properties.items():
+        if name == spec.kind_member:
+            _require_command_approval_kind_defaults(raw_member, base_path, stack, resolver)
         contract = _compile_contract(raw_member, base_path, stack, resolver, _contract_budget())
         if not _approval_member_admits(spec, name, contract):
             return None
-        if name == spec.kind_member:
-            _require_command_approval_kind_defaults(raw_member, base_path, stack, resolver)
         contracts[name] = contract
     offer_member = spec.offer_member if spec.offer_member in declared else None
     return contracts, required, offer_member
@@ -3128,7 +3128,8 @@ def _require_command_approval_kind_defaults(
             wrapped[0], path, ref_stack, expected_default=expected
         )
     branches = schema.get("oneOf")
-    if isinstance(branches, list):
+    # A wider list is refused by compilation before any of its branches is read.
+    if isinstance(branches, list) and len(branches) <= _MAX_CONTRACT_BREADTH:
         for branch in branches:
             resolver.resolve(branch, path, ref_stack, expected_default=expected)
 

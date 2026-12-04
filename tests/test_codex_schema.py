@@ -5474,6 +5474,14 @@ def test_unknown_command_approval_kind_schema_remains_unadaptable(
 _WIDE_KIND: dict[str, JsonValue] = {"oneOf": [{} for _ in range(20_001)]}
 # Every list stays within the breadth limit while the whole kind exceeds the node budget.
 _DEEP_KIND: dict[str, JsonValue] = {"oneOf": [{"anyOf": [{} for _ in range(50)]}] * 200}
+# Within both limits, but following its references would spend the shared visit budget.
+_KIND_REFERENCE_CHAIN: dict[str, JsonValue] = {
+    **{f"Kind{hop}.json": {"$ref": f"Kind{hop + 1}.json"} for hop in range(4)},
+    "Kind4.json": {"type": "string", "enum": ["command"]},
+}
+_REFERENCING_KIND: dict[str, JsonValue] = {
+    "oneOf": [{"anyOf": [{"$ref": "Kind0.json"}] * 40}] * 180
+}
 
 
 @pytest.mark.parametrize(
@@ -5482,6 +5490,7 @@ _DEEP_KIND: dict[str, JsonValue] = {"oneOf": [{"anyOf": [{} for _ in range(50)]}
         _WIDE_KIND,
         _DEEP_KIND,
         {**_DEEP_KIND, "default": "writeStdin"},
+        {**_REFERENCING_KIND, "default": "writeStdin"},
     ],
 )
 def test_an_oversized_kind_refuses_only_the_command_approval(
@@ -5489,7 +5498,9 @@ def test_an_oversized_kind_refuses_only_the_command_approval(
 ) -> None:
     """An unreadable kind withdraws command approval without failing the whole probe."""
     approval_bundle(
-        tmp_path, command_properties=command_approval_properties(overrides={"kind": kind})
+        tmp_path,
+        command_properties=command_approval_properties(overrides={"kind": kind}),
+        documents=_KIND_REFERENCE_CHAIN,
     )
 
     contract = load_generated_contract(tmp_path, version="fake")
