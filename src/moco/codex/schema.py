@@ -680,10 +680,22 @@ class ApprovalDecision(StrEnum):
 
 
 class CommandApprovalKind(StrEnum):
-    """The generated action discriminator; terminal input needs a separate review."""
+    """The generated action discriminator; only a command is reviewed as one.
+
+    Terminal input would need a separate review. A managed checkpoint is only sent to a
+    client that advertises `requiredHumanApproval`, which moco does not.
+    """
 
     COMMAND = "command"
     WRITE_STDIN = "writeStdin"
+    HUMAN_COMMAND = "humanCommand"
+
+
+# The complete action vocabularies Codex has generated, before and after managed checkpoints.
+_COMMAND_APPROVAL_KIND_VOCABULARIES = (
+    frozenset({CommandApprovalKind.COMMAND, CommandApprovalKind.WRITE_STDIN}),
+    frozenset(CommandApprovalKind),
+)
 
 
 class ApprovalCorrelation(StrEnum):
@@ -3107,32 +3119,43 @@ def _approval_scalar_member_admits(
 def _require_command_approval_kind_defaults(
     raw: JsonValue, base_path: Path, stack: _RefStack, resolver: _SchemaResolver
 ) -> None:
-    """Check every default along the kind's references and its admitted allOf wrapper."""
-    schema, path, ref_stack = resolver.resolve(
-        raw, base_path, stack, expected_default=CommandApprovalKind.COMMAND.value
-    )
-    branches = schema.get("allOf")
-    if isinstance(branches, list) and len(branches) == 1:
-        resolver.resolve(
-            branches[0], path, ref_stack, expected_default=CommandApprovalKind.COMMAND.value
+    """Check every default along the kind's references, allOf wrapper and oneOf branches."""
+    expected = CommandApprovalKind.COMMAND.value
+    schema, path, ref_stack = resolver.resolve(raw, base_path, stack, expected_default=expected)
+    wrapped = schema.get("allOf")
+    if isinstance(wrapped, list) and len(wrapped) == 1:
+        schema, path, ref_stack = resolver.resolve(
+            wrapped[0], path, ref_stack, expected_default=expected
         )
+    branches = schema.get("oneOf")
+    if isinstance(branches, list):
+        for branch in branches:
+            resolver.resolve(branch, path, ref_stack, expected_default=expected)
 
 
 def _command_approval_kind_admits(contract: _ValueContract) -> bool:
-    """Prove the complete action enum, including the terminal input moco must refuse."""
+    """Prove a complete action vocabulary, including the kinds moco must refuse."""
     # Generated descriptions/defaults can wrap this enum in a single allOf reference.
     # Only an otherwise unconstrained wrapper is equivalent to the enum itself.
     if len(contract.all_of) == 1 and contract == _ValueContract(all_of=contract.all_of):
         contract = contract.all_of[0]
-    known = frozenset(_json_value_key(kind.value) for kind in CommandApprovalKind)
-    return (
-        contract.types == frozenset({"string"})
-        and frozenset(contract.enum or ()) == known
-        and contract.const is None
-        and not contract.all_of
-        and not contract.any_of
-        and not contract.one_of
-        and all(contract.admits(kind.value) for kind in CommandApprovalKind)
+    # Newer builds split the enum into oneOf branches; disjoint plain branches are its union.
+    if contract.one_of and contract == _ValueContract(one_of=contract.one_of):
+        branches = contract.one_of
+    else:
+        branches = (contract,)
+    string = frozenset({"string"})
+    if not all(
+        branch.enum and branch == _ValueContract(types=string, enum=branch.enum)
+        for branch in branches
+    ):
+        return False
+    values = [value for branch in branches for value in branch.enum or ()]
+    return any(
+        len(values) == len(vocabulary)
+        and frozenset(values) == frozenset(_json_value_key(kind.value) for kind in vocabulary)
+        and all(contract.admits(kind.value) for kind in vocabulary)
+        for vocabulary in _COMMAND_APPROVAL_KIND_VOCABULARIES
     )
 
 
