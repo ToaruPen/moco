@@ -6194,3 +6194,32 @@ def test_a_profile_answers_only_a_decision_it_was_built_with(tmp_path: Path) -> 
     assert approval.semantic_decision(cast("JsonValue", object())) is None
     with pytest.raises(CodexSchemaError):
         approval.wire_decision(cast("ApprovalDecision", "approved"))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"item_started_required_fields": frozenset(), "item_started_field_types": {}},
+        {"item_started_field_types": {"threadId": frozenset({"string"})}},
+        {"agent_message_delta_required_fields": frozenset(), "agent_message_delta_field_types": {}},
+        {"agent_message_delta_field_types": {"delta": frozenset({"object"})}},
+    ],
+)
+def test_an_agent_profile_cannot_drop_the_progress_event_evidence(
+    tmp_path: Path, overrides: dict[str, object]
+) -> None:
+    write_schema_bundle(
+        tmp_path,
+        client_variants=[],
+        server_variants=[],
+        documents={
+            "ServerNotification.json": {
+                "oneOf": cast("list[JsonValue]", required_agent_notification_variants())
+            }
+        },
+    )
+    profile = load_generated_contract(tmp_path, version="fake").agent_event_profile
+    assert profile is not None
+
+    with pytest.raises(CodexSchemaError):
+        replace(profile, **overrides)  # type: ignore[arg-type]

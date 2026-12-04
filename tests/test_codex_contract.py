@@ -80,11 +80,15 @@ def test_unconfigured_codex_is_the_chatgpt_app_package_entrypoint() -> None:
     manifest = _CHATGPT_CODEX_PACKAGE / "codex-package.json"
     if not manifest.is_file():
         pytest.skip("ChatGPT.app does not ship a Codex package here")
-    entrypoint = json.loads(manifest.read_text(encoding="utf-8"))["entrypoint"]
+    entrypoint = (
+        _CHATGPT_CODEX_PACKAGE / json.loads(manifest.read_text(encoding="utf-8"))["entrypoint"]
+    )
+    if not (entrypoint.is_file() and os.access(entrypoint, os.X_OK)):
+        pytest.skip("the ChatGPT.app Codex entrypoint is not executable here")
 
     command = resolve_codex_command(None)
 
-    assert command == CodexCommand((str(_CHATGPT_CODEX_PACKAGE / entrypoint),))
+    assert command == CodexCommand((str(entrypoint),))
 
 
 @pytest.mark.integration

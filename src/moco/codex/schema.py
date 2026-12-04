@@ -763,6 +763,35 @@ def _file_change_patch_witnesses() -> tuple[dict[str, object], ...]:
     )
 
 
+# The members, and their JSON types, each progress event must require for AgentSession to
+# correlate it with a turn and item.
+_AGENT_MESSAGE_DELTA_EVIDENCE: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "threadId": frozenset({"string"}),
+        "turnId": frozenset({"string"}),
+        "itemId": frozenset({"string"}),
+        "delta": frozenset({"string"}),
+    }
+)
+_ITEM_STARTED_EVIDENCE: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "threadId": frozenset({"string"}),
+        "turnId": frozenset({"string"}),
+        "item": frozenset({"object"}),
+    }
+)
+
+
+def _states_evidence(
+    required: frozenset[str],
+    types: Mapping[str, frozenset[str]],
+    evidence: Mapping[str, frozenset[str]],
+) -> bool:
+    return required >= evidence.keys() and all(
+        types.get(name) == expected for name, expected in evidence.items()
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AgentEventProfile:
     """The smallest generated evidence needed to own one Agent turn safely.
@@ -844,6 +873,16 @@ class AgentEventProfile:
         ):
             field_map = getattr(self, attribute)
             object.__setattr__(self, attribute, _freeze_agent_field_types(field_map))
+        if not _states_evidence(
+            self.agent_message_delta_required_fields,
+            self.agent_message_delta_field_types,
+            _AGENT_MESSAGE_DELTA_EVIDENCE,
+        ) or not _states_evidence(
+            self.item_started_required_fields,
+            self.item_started_field_types,
+            _ITEM_STARTED_EVIDENCE,
+        ):
+            raise CodexSchemaError(_INVALID_CONTRACT)
         if not {"commentary", "final_answer"} <= self.agent_message_phase_values:
             raise CodexSchemaError(_INVALID_CONTRACT)
         if (
@@ -2670,28 +2709,11 @@ def _build_agent_event_profile(  # noqa: C901, PLR0912, PLR0915
 
     delta_method, delta = events["agent_message_delta"]
     delta_required, delta_types, _ = _event_object_profile(delta, resolver)
-    _event_require_fields(
-        delta_required,
-        delta_types,
-        {
-            "threadId": frozenset({"string"}),
-            "turnId": frozenset({"string"}),
-            "itemId": frozenset({"string"}),
-            "delta": frozenset({"string"}),
-        },
-    )
+    _event_require_fields(delta_required, delta_types, _AGENT_MESSAGE_DELTA_EVIDENCE)
 
     item_started_method, item_started = events["item_started"]
     item_started_required, item_started_types, _ = _event_object_profile(item_started, resolver)
-    _event_require_fields(
-        item_started_required,
-        item_started_types,
-        {
-            "threadId": frozenset({"string"}),
-            "turnId": frozenset({"string"}),
-            "item": frozenset({"object"}),
-        },
-    )
+    _event_require_fields(item_started_required, item_started_types, _ITEM_STARTED_EVIDENCE)
 
     return AgentEventProfile(
         turn_completed_method=turn_completed_method,
@@ -2756,11 +2778,8 @@ def _event_require_fields(
     types: Mapping[str, frozenset[str]],
     expected: Mapping[str, frozenset[str]],
 ) -> None:
-    if not set(expected) <= required:
+    if not _states_evidence(required, types, expected):
         raise CodexSchemaError(_INVALID_SCHEMA)
-    for name, expected_types in expected.items():
-        if types.get(name) != expected_types:
-            raise CodexSchemaError(_INVALID_SCHEMA)
 
 
 def _event_types(resolved: _ResolvedSchema, resolver: _SchemaResolver) -> frozenset[str]:
