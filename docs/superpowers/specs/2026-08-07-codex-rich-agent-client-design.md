@@ -179,14 +179,18 @@ schema probeのstdout/stderrは一時fileへ受けて各256 KiBまで読み、�
 1 document 1 MiB、合計16 MiBまでとする。子孫processがstdout/stderrを継承してもpipeのEOFを待たず、
 超過、symlink、読取中のsize変化はfail-closedにする。
 
-テストや実装は特定versionの全field集合を固定しない。notification、進捗event、認可に影響しない
-metadataは、required fieldを検証した上で未知fieldを保持または無視できる。command、file、permission、
-MCP/app、host actionなどのauthorization requestは別扱いとし、生成schemaに対応する認識済みtyped
-adapterだけを受理する。adapterが意味を説明できないfield、decision、scopeがあればReviewerを出さず、
+Codexは日々更新されるため、mocoは後方互換を持たない。対象はこのMacに入っている現行Codexだけで、
+旧buildだけが生成するschemaの形、title、method名の別名は受け入れず、新旧の形を併存させない。
+
+notification、進捗event、認可に影響しないmetadataは、required fieldを検証した上で未知fieldを保持
+または無視できる。Agentが使うturn完了、item完了、item開始、agent message deltaの各eventは、現行
+buildが生成するとおりそれぞれ一つずつ必要で、欠落・重複・読めないeventはAgent readinessを撤回する。
+command、file、permission、MCP/app、host actionなどのauthorization requestは別扱いとし、生成schemaに
+対応する認識済みtyped adapterだけを受理する。approval familyは現行buildが宣言するメンバー集合と完全に
+一致する場合だけ読む。adapterが意味を説明できないfield、decision、scopeがあればReviewerを出さず、
 schema mismatchとしてturnを停止する。認可requestでforward compatibilityを推測しない。
 
-method名がversion間で変わる場合は、生成schemaに存在する候補から一つを選ぶ。たとえば実機ではapps
-列挙契約に差があったため、単一のmethod名を全versionへ送らない。
+raw method名は生成schemaから読み、semantic methodはparamsまたはrequestのtitleで識別する。
 
 生成schemaをReviewer UIの自動生成には使わない。UIが受け付けるdecisionは、typedなserver request、
 そのrequestが提示する選択肢、app-server response契約、mocoの信頼境界の積集合で決める。
@@ -280,9 +284,10 @@ MCP、apps、skillsの完全snapshotは、Codex作業または該当interaction�
 
 ### Codex実行ファイル
 
-明示設定された実行ファイルまたはcommandを最優先し、未指定時はPATH上の公開Codex CLIを探索する。
-macOSでは公開CLIまたは読み取り・実行可能な公式bundle resourceを利用できる。WindowsではPATH上の
-独立CLIを利用し、Microsoft Store package内部のprivate pathを直接実行しない。
+明示設定された実行ファイルまたはcommandを最優先する。未指定時、macOSではChatGPT.appが同梱する
+Codex packageのentrypoint（`Contents/Resources/codex-cli/bin/codex`）が実行可能ならそれを使い、
+なければPATH上の公開Codex CLIを探索する。WindowsではPATH上の独立CLIを利用し、Microsoft Store
+package内部のprivate pathを直接実行しない。
 
 実行ファイルが見つかっても、それだけでreadyにはしない。initialize、schema生成または既知の
 version query、account readiness、必須semantic capabilityまで確認する。CLI update、login、OS権限変更は

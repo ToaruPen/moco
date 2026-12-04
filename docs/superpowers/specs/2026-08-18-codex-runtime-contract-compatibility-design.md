@@ -3,15 +3,15 @@
 ## 背景
 
 moco の launchd サービスは、シェルの `PATH` にある Codex ではなく ChatGPT.app 同梱の
-Codex を自動検出する場合がある。2026-08-18 時点で、この PC には次の二つの契約が存在する。
+Codex を自動検出する。この Mac には次の二つの現行 Codex がある。
 
-- PATH 版 `codex-cli 0.144.1` は Realtime protocol `v1` と `v2` だけを受理する。
-- ChatGPT.app 同梱版 `codex-cli 0.148.0-alpha.15` は `v3` を受理する一方、legacy approval
-  response に `approved_mcp_policy_amendment` を追加している。
+- ChatGPT.app 同梱の `codex-cli 0.173.0-alpha.4.1`。package manifest
+  `Contents/Resources/codex-cli/codex-package.json` が entrypoint `bin/codex` を宣言する。
+- Homebrew の `codex-cli 0.171.0`（`/opt/homebrew/bin/codex`）。
 
-現行 moco は Realtime start payload の `version: "v3"` を生成 schema で検証せず、承認応答の
-追加 variant も既知の未送信値として扱わない。このため PATH 版では Realtime start 後に RPC
-error となり、同梱版では接続開始前の approval handler 登録で拒否される。
+Codex は日々更新されるため、moco は後方互換を持たない。対応するのは上の現行 build だけで、
+旧 build だけが生成する schema の形は受け入れず、新旧の形を併存させない。新しい Codex が
+契約を変えた場合は、その build の生成 schema を根拠に moco を更新する。
 
 ## 目的
 
@@ -20,7 +20,7 @@ error となり、同梱版では接続開始前の approval handler 登録で�
 - moco が実際に送る `thread/realtime/start` の v3/audio/WebRTC payload を開始前に検証する。
 - schema が検証した raw RPC method 名を Realtime start に使う。
 - `approved_mcp_policy_amendment` を Codex が持つ未送信 variant として認識し、legacy command
-  と file approval を安全に読み書きできる状態へ戻す。
+  と file approval を安全に読み書きする。
 - 非互換な Codex は thread や WebRTC を開始する前に capability mismatch として拒否する。
 - doctor とブラウザ会話開始は同じ生成契約と readiness 判定を使う。
 
@@ -29,7 +29,8 @@ error となり、同梱版では接続開始前の approval handler 登録で�
 - Realtime v2 への自動 fallback は追加しない。moco の会話とFrameless delegationはv3を製品契約
   としており、v2 の機能同等性は確認されていない。
 - Codex executable の設定を特定versionへ固定しない。macOSの未設定時は公式ChatGPT.app
-  bundleをPATHより優先し、選んだexecutable自身のschemaに対して評価する。
+  bundle の Codex package entrypoint（`Contents/Resources/codex-cli/bin/codex`）をPATHより
+  優先し、選んだexecutable自身のschemaに対して評価する。
 - 新しい approval decision、永続 MCP policy 承認、設定項目、UI は追加しない。
 - schema 全体の汎用 negotiation layer や、RPC failure 後の retry mechanism は追加しない。
 
@@ -70,8 +71,7 @@ semantic contract が検証した raw method 名を使い、Voice session 内の
 ### Approval variant
 
 `approved_mcp_policy_amendment` は legacy approval response schema が列挙するが、moco が提供
-する一回限りの accept/decline/cancel には対応しない。この値を legacy family の
-`unsent_variants` に加える。
+する一回限りの accept/decline/cancel には対応しない。この値を legacy family の未送信値に加える。
 
 この分類は値を無視して任意の response を許すものではない。probe は従来どおり response の
 decision schema 全体を読み、既知の三 decision に対応する wire value が schema に受理される
@@ -120,13 +120,12 @@ TDD で次の回帰を先に固定する。
 
 ### 実環境
 
-- PATH 版 `0.144.1` は v3 非互換として schema/doctor contract check が失敗する。
-- ChatGPT.app 同梱版 `0.148.0-alpha.15` は必須 approval family と Realtime v3 contract を通る。
+- `just contract-codex` は、未設定時に解決される ChatGPT.app 同梱の Codex と、それとは別の
+  PATH 上の Codex の両方で、必須 approval family、broker 登録、Agent event、Realtime v3 contract を
+  検査する。未設定時の解決先が ChatGPT.app の package manifest の entrypoint と一致することも
+  検査する。
 - 全 unit、integration、static checks を通す。
-- PR merge 後に launchd を再インストールまたは再起動し、browser WebRTC の会話開始まで確認
-  する。
-- Irodori capability/readiness と synthesis probe も再実行し、既存音声経路に回帰がないことを
-  確認する。
+- launchd を再インストールまたは再起動した後、browser WebRTC の会話開始まで確認する。
 
 ## 完了条件
 
