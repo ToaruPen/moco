@@ -809,14 +809,17 @@ class AgentEventProfile:
     delta_field: str = "delta"
 
     def __post_init__(self) -> None:  # noqa: C901
-        for method in (
+        # Each event is its own generated method, so one notification never means two.
+        methods = (
             self.turn_completed_method,
             self.item_completed_method,
             self.agent_message_delta_method,
             self.item_started_method,
-        ):
-            if type(method) is not str or not method:
-                raise CodexSchemaError(_INVALID_CONTRACT)
+        )
+        if any(type(method) is not str or not method for method in methods):
+            raise CodexSchemaError(_INVALID_CONTRACT)
+        if len(set(methods)) != len(methods):
+            raise CodexSchemaError(_INVALID_CONTRACT)
         for names in (
             self.turn_completed_required_fields,
             self.item_completed_required_fields,
@@ -841,14 +844,6 @@ class AgentEventProfile:
         ):
             field_map = getattr(self, attribute)
             object.__setattr__(self, attribute, _freeze_agent_field_types(field_map))
-        methods = {
-            self.turn_completed_method,
-            self.item_completed_method,
-            self.agent_message_delta_method,
-            self.item_started_method,
-        }
-        if len(methods) != 4:  # noqa: PLR2004 - one distinct method per event
-            raise CodexSchemaError(_INVALID_CONTRACT)
         if not {"commentary", "final_answer"} <= self.agent_message_phase_values:
             raise CodexSchemaError(_INVALID_CONTRACT)
         if (
