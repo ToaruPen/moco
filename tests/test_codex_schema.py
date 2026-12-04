@@ -5482,6 +5482,12 @@ _KIND_REFERENCE_CHAIN: dict[str, JsonValue] = {
 _REFERENCING_KIND: dict[str, JsonValue] = {
     "oneOf": [{"anyOf": [{"$ref": "Kind0.json"}] * 40}] * 180
 }
+# Read once, these chains fit the shared visit budget; read twice, they would exhaust it.
+_LONG_REFERENCE_CHAIN: dict[str, JsonValue] = {
+    **{f"Long{hop}.json": {"$ref": f"Long{hop + 1}.json"} for hop in range(120)},
+    "Long120.json": {"type": "string", "enum": ["command"]},
+}
+_LONG_REFERENCING_KIND: dict[str, JsonValue] = {"oneOf": [{"$ref": "Long0.json"}] * 100}
 
 
 @pytest.mark.parametrize(
@@ -5491,6 +5497,7 @@ _REFERENCING_KIND: dict[str, JsonValue] = {
         _DEEP_KIND,
         {**_DEEP_KIND, "default": "writeStdin"},
         {**_REFERENCING_KIND, "default": "writeStdin"},
+        _LONG_REFERENCING_KIND,
     ],
 )
 def test_an_oversized_kind_refuses_only_the_command_approval(
@@ -5500,7 +5507,7 @@ def test_an_oversized_kind_refuses_only_the_command_approval(
     approval_bundle(
         tmp_path,
         command_properties=command_approval_properties(overrides={"kind": kind}),
-        documents=_KIND_REFERENCE_CHAIN,
+        documents={**_KIND_REFERENCE_CHAIN, **_LONG_REFERENCE_CHAIN},
     )
 
     contract = load_generated_contract(tmp_path, version="fake")

@@ -308,12 +308,19 @@ def _compile_contract(
     resolver: _SchemaResolver,
     budget: _Budget,
     depth: int = 0,
+    *,
+    expected_default: str | None = None,
 ) -> _ValueContract:
-    """Compile one resolved subschema, refusing everything this representation cannot state."""
+    """Compile one resolved subschema, refusing everything this representation cannot state.
+
+    An expected default is required of every subschema and reference read along the way.
+    """
     budget.spend()
     if depth > _MAX_CONTRACT_DEPTH:
         raise CodexSchemaError(_INVALID_SCHEMA)
-    schema, path, ref_stack = resolver.resolve(raw, base_path, stack)
+    schema, path, ref_stack = resolver.resolve(
+        raw, base_path, stack, expected_default=expected_default
+    )
     if not schema.keys() <= (_CONTRACT_ASSERTIONS | _ANNOTATION_KEYWORDS):
         raise CodexSchemaError(_INVALID_SCHEMA)
     if "exclusiveMinimum" in schema or "exclusiveMaximum" in schema:
@@ -322,7 +329,9 @@ def _compile_contract(
         raise CodexSchemaError(_INVALID_SCHEMA)
 
     def child(value: JsonValue) -> _ValueContract:
-        return _compile_contract(value, path, ref_stack, resolver, budget, depth + 1)
+        return _compile_contract(
+            value, path, ref_stack, resolver, budget, depth + 1, expected_default=expected_default
+        )
 
     return _ValueContract(
         types=_compiled_types(schema),
@@ -3046,9 +3055,16 @@ def _approval_members(
         return None
     contracts: dict[str, _ValueContract] = {}
     for name, raw_member in properties.items():
-        if name == spec.kind_member:
-            _require_command_approval_kind_defaults(raw_member, base_path, stack, resolver)
-        contract = _compile_contract(raw_member, base_path, stack, resolver, _contract_budget())
+        # An omitted kind means a command, so no default along it may say otherwise.
+        expected_default = CommandApprovalKind.COMMAND.value if name == spec.kind_member else None
+        contract = _compile_contract(
+            raw_member,
+            base_path,
+            stack,
+            resolver,
+            _contract_budget(),
+            expected_default=expected_default,
+        )
         if not _approval_member_admits(spec, name, contract):
             return None
         contracts[name] = contract
@@ -3114,24 +3130,6 @@ def _approval_scalar_member_admits(
     if name == spec.kind_member:
         return _command_approval_kind_admits(contract)
     return None
-
-
-def _require_command_approval_kind_defaults(
-    raw: JsonValue, base_path: Path, stack: _RefStack, resolver: _SchemaResolver
-) -> None:
-    """Check every default along the kind's references, allOf wrapper and oneOf branches."""
-    expected = CommandApprovalKind.COMMAND.value
-    schema, path, ref_stack = resolver.resolve(raw, base_path, stack, expected_default=expected)
-    wrapped = schema.get("allOf")
-    if isinstance(wrapped, list) and len(wrapped) == 1:
-        schema, path, ref_stack = resolver.resolve(
-            wrapped[0], path, ref_stack, expected_default=expected
-        )
-    branches = schema.get("oneOf")
-    # A wider list is refused by compilation before any of its branches is read.
-    if isinstance(branches, list) and len(branches) <= _MAX_CONTRACT_BREADTH:
-        for branch in branches:
-            resolver.resolve(branch, path, ref_stack, expected_default=expected)
 
 
 def _command_approval_kind_admits(contract: _ValueContract) -> bool:
