@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from moco.errors import CodexCommandError, HostPlatformError
 
-_DEFAULT_CODEX_BUNDLE = Path("/Applications/ChatGPT.app/Contents/Resources/codex")
+_DEFAULT_CODEX_BUNDLE = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
