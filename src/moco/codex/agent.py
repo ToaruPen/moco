@@ -823,11 +823,9 @@ class AgentSession:
         relevant = {
             profile.turn_completed_method,
             profile.item_completed_method,
+            profile.item_started_method,
+            profile.agent_message_delta_method,
         }
-        if profile.item_started_method is not None:
-            relevant.add(profile.item_started_method)
-        if profile.agent_message_delta_method is not None:
-            relevant.add(profile.agent_message_delta_method)
         if notification.method not in relevant:
             return
         if self._active_future is None or self._active_turn_id is None:

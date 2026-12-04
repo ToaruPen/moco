@@ -651,7 +651,6 @@ class ServerRequestCategory(StrEnum):
     DYNAMIC_TOOL_CALL = "dynamic_tool_call"
     AUTH_TOKEN_REFRESH = "auth_token_refresh"  # noqa: S105
     ATTESTATION = "attestation"
-    CURRENT_TIME = "current_time"
 
 
 VOICE_REQUIRED_METHODS = frozenset(
@@ -775,7 +774,8 @@ class AgentEventProfile:
 
     turn_completed_method: str
     item_completed_method: str
-    agent_message_delta_method: str | None
+    agent_message_delta_method: str
+    item_started_method: str
     turn_completed_required_fields: frozenset[str]
     item_completed_required_fields: frozenset[str]
     turn_required_fields: frozenset[str]
@@ -784,6 +784,10 @@ class AgentEventProfile:
     item_completed_field_types: Mapping[str, frozenset[str]]
     turn_field_types: Mapping[str, frozenset[str]]
     agent_message_field_types: Mapping[str, frozenset[str]]
+    agent_message_delta_required_fields: frozenset[str]
+    agent_message_delta_field_types: Mapping[str, frozenset[str]]
+    item_started_required_fields: frozenset[str]
+    item_started_field_types: Mapping[str, frozenset[str]]
     agent_message_phase_values: frozenset[str]
     agent_message_phase_optional: bool
     turn_status_values: frozenset[str]
@@ -792,8 +796,6 @@ class AgentEventProfile:
     failed_status: str
     in_progress_status: str
     agent_message_type: str = "agentMessage"
-    agent_message_delta_required_fields: frozenset[str] = frozenset()
-    agent_message_delta_field_types: Mapping[str, frozenset[str]] = MappingProxyType({})
     thread_id_field: str = "threadId"
     turn_id_field: str = "turnId"
     item_field: str = "item"
@@ -805,18 +807,15 @@ class AgentEventProfile:
     status_field: str = "status"
     item_id_field: str = "itemId"
     delta_field: str = "delta"
-    item_started_method: str | None = None
-    item_started_required_fields: frozenset[str] = frozenset()
-    item_started_field_types: Mapping[str, frozenset[str]] = MappingProxyType({})
 
-    def __post_init__(self) -> None:  # noqa: C901, PLR0912
+    def __post_init__(self) -> None:  # noqa: C901
         for method in (
             self.turn_completed_method,
             self.item_completed_method,
             self.agent_message_delta_method,
             self.item_started_method,
         ):
-            if method is not None and (type(method) is not str or not method):
+            if type(method) is not str or not method:
                 raise CodexSchemaError(_INVALID_CONTRACT)
         for names in (
             self.turn_completed_required_fields,
@@ -842,15 +841,13 @@ class AgentEventProfile:
         ):
             field_map = getattr(self, attribute)
             object.__setattr__(self, attribute, _freeze_agent_field_types(field_map))
-        if (self.item_started_method is None) != (
-            not self.item_started_required_fields and not self.item_started_field_types
-        ):
-            raise CodexSchemaError(_INVALID_CONTRACT)
-        if self.item_started_method is not None and self.item_started_method in {
+        methods = {
             self.turn_completed_method,
             self.item_completed_method,
             self.agent_message_delta_method,
-        }:
+            self.item_started_method,
+        }
+        if len(methods) != 4:  # noqa: PLR2004 - one distinct method per event
             raise CodexSchemaError(_INVALID_CONTRACT)
         if not {"commentary", "final_answer"} <= self.agent_message_phase_values:
             raise CodexSchemaError(_INVALID_CONTRACT)
@@ -1455,9 +1452,9 @@ class CodexProtocolContract:
     # Server requests stay discoverable by category for later slices, while only a raw
     # method with a profile here can be read into a review and answered.
     approval_profiles: Mapping[str, ApprovalProfile] = MappingProxyType({})
-    # The generated notification evidence AgentSession needs.  Older or synthetic bundles
-    # may omit ServerNotification.json; those contracts remain useful for other probes but
-    # cannot advertise Agent readiness.
+    # The generated notification evidence AgentSession needs. A bundle without a readable
+    # ServerNotification.json stays useful for other probes but cannot advertise Agent
+    # readiness.
     agent_event_profile: AgentEventProfile | None = None
     # This notification is optional evidence. Its absence cannot withdraw Agent admission;
     # only a modern file approval that needs the evidence then fails closed.
@@ -1649,7 +1646,7 @@ class _InvocationSpec:
 
 _CLIENT_SIGNALS: dict[SemanticMethod, _SemanticSignals] = {
     SemanticMethod.ACCOUNT_READ: _SemanticSignals(
-        frozenset({"GetAccountParams", "AccountReadParams"}),
+        frozenset({"GetAccountParams"}),
         frozenset({"Account/readRequest"}),
     ),
     SemanticMethod.CONFIG_READ: _SemanticSignals(
@@ -1802,7 +1799,6 @@ _SERVER_PARAM_CATEGORIES: dict[ServerRequestCategory, frozenset[str]] = {
     ServerRequestCategory.DYNAMIC_TOOL_CALL: frozenset({"DynamicToolCallParams"}),
     ServerRequestCategory.AUTH_TOKEN_REFRESH: frozenset({"ChatgptAuthTokensRefreshParams"}),
     ServerRequestCategory.ATTESTATION: frozenset({"AttestationGenerateParams"}),
-    ServerRequestCategory.CURRENT_TIME: frozenset({"CurrentTimeReadParams"}),
 }
 
 
@@ -2578,7 +2574,6 @@ def _build_agent_event_profile(  # noqa: C901, PLR0912, PLR0915
         }
     )
     events: dict[str, tuple[str, _ResolvedSchema]] = {}
-    ambiguous_optional_events: set[str] = set()
     for raw_variant in _one_of(root):
         variant, variant_path, variant_stack = resolver.resolve(raw_variant, base_path)
         properties = _properties(variant)
@@ -2596,18 +2591,11 @@ def _build_agent_event_profile(  # noqa: C901, PLR0912, PLR0915
         if not matches:
             continue
         semantic = matches[0]
-        if semantic in ambiguous_optional_events:
-            continue
         if semantic in events:
-            if semantic == "item_started":
-                events.pop(semantic)
-                ambiguous_optional_events.add(semantic)
-                continue
             raise CodexSchemaError(_AMBIGUOUS_SCHEMA)
         events[semantic] = (method, params)
 
-    required_events = {"turn_completed", "item_completed"}
-    if not required_events <= events.keys():
+    if events.keys() != signal_titles.keys():
         raise CodexSchemaError(_INVALID_SCHEMA)
 
     turn_completed_method, turn_completed = events["turn_completed"]
@@ -2685,54 +2673,30 @@ def _build_agent_event_profile(  # noqa: C901, PLR0912, PLR0915
     if phase_types is None or not phase_types <= frozenset({"string", "null"}):
         raise CodexSchemaError(_INVALID_SCHEMA)
 
-    delta_method: str | None = None
-    delta_types: Mapping[str, frozenset[str]] = {}
-    delta_required: frozenset[str] = frozenset()
-    if "agent_message_delta" in events:
-        delta_method, delta = events["agent_message_delta"]
-        delta_required, delta_types, _ = _event_object_profile(delta, resolver)
-        _event_require_fields(
-            delta_required,
-            delta_types,
-            {
-                "threadId": frozenset({"string"}),
-                "turnId": frozenset({"string"}),
-                "itemId": frozenset({"string"}),
-                "delta": frozenset({"string"}),
-            },
-        )
+    delta_method, delta = events["agent_message_delta"]
+    delta_required, delta_types, _ = _event_object_profile(delta, resolver)
+    _event_require_fields(
+        delta_required,
+        delta_types,
+        {
+            "threadId": frozenset({"string"}),
+            "turnId": frozenset({"string"}),
+            "itemId": frozenset({"string"}),
+            "delta": frozenset({"string"}),
+        },
+    )
 
-    item_started_method: str | None = None
-    item_started_required: frozenset[str] = frozenset()
-    item_started_types: Mapping[str, frozenset[str]] = {}
-    if "item_started" in events:
-        try:
-            item_started_method, item_started = events["item_started"]
-            item_started_required, item_started_types, _ = _event_object_profile(
-                item_started,
-                resolver,
-            )
-            _event_require_fields(
-                item_started_required,
-                item_started_types,
-                {
-                    "threadId": frozenset({"string"}),
-                    "turnId": frozenset({"string"}),
-                    "item": frozenset({"object"}),
-                },
-            )
-        except CodexSchemaError:
-            item_started_method = None
-            item_started_required = frozenset()
-            item_started_types = {}
-    if item_started_method in {
-        turn_completed_method,
-        item_completed_method,
-        delta_method,
-    }:
-        item_started_method = None
-        item_started_required = frozenset()
-        item_started_types = {}
+    item_started_method, item_started = events["item_started"]
+    item_started_required, item_started_types, _ = _event_object_profile(item_started, resolver)
+    _event_require_fields(
+        item_started_required,
+        item_started_types,
+        {
+            "threadId": frozenset({"string"}),
+            "turnId": frozenset({"string"}),
+            "item": frozenset({"object"}),
+        },
+    )
 
     return AgentEventProfile(
         turn_completed_method=turn_completed_method,

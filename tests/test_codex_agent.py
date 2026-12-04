@@ -4,7 +4,6 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import suppress
-from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -1588,60 +1587,6 @@ async def test_item_started_before_turn_response_replays_after_exact_correlation
     await wait_for_active_agent_turn(session)
     await asyncio.sleep(0)
     assert events == [AgentActivityEvent("command_execution", "started")]
-
-    await connection.emit(
-        ITEM_COMPLETED_NOTIFICATION,
-        {
-            "threadId": "agent-thread-1",
-            "turnId": "agent-turn-1",
-            "item": {
-                "id": "agent-item-final",
-                "type": "agentMessage",
-                "phase": "final_answer",
-                "text": "answer",
-            },
-        },
-    )
-    await connection.emit(
-        TURN_COMPLETED_NOTIFICATION,
-        {
-            "threadId": "agent-thread-1",
-            "turn": {"id": "agent-turn-1", "items": [], "status": "completed"},
-        },
-    )
-    assert await task == "answer"
-    await session.close()
-
-
-async def test_contract_without_item_started_evidence_uses_completed_progress_only() -> None:
-    base_contract = effective_contract()
-    profile = base_contract.agent_event_profile
-    assert profile is not None
-    contract = replace(
-        base_contract,
-        agent_event_profile=replace(
-            profile,
-            item_started_method=None,
-            item_started_required_fields=frozenset(),
-            item_started_field_types={},
-        ),
-    )
-    connection = FakeSharedConnection()
-    events: list[AgentActivityEvent] = []
-    session = make_session(connection, contract=contract, activity_sink=events.append)
-    task = asyncio.create_task(session.start_turn("hello"))
-    await connection.turn_requested.wait()
-    await wait_for_active_agent_turn(session)
-
-    progress: dict[str, JsonValue] = {
-        "threadId": "agent-thread-1",
-        "turnId": "agent-turn-1",
-        "item": {"id": "command-1", "type": "commandExecution"},
-    }
-    await connection.emit(ITEM_STARTED_NOTIFICATION, progress)
-    await connection.emit(ITEM_COMPLETED_NOTIFICATION, progress)
-    await asyncio.sleep(0)
-    assert events == [AgentActivityEvent("command_execution", "completed")]
 
     await connection.emit(
         ITEM_COMPLETED_NOTIFICATION,

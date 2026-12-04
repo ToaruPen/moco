@@ -437,7 +437,8 @@ def file_change_patch_contract(*, agent_events: bool = False) -> CodexProtocolCo
         event_profile = AgentEventProfile(
             turn_completed_method="turn/completed",
             item_completed_method="item/completed",
-            agent_message_delta_method=None,
+            agent_message_delta_method="item/agentMessage/delta",
+            item_started_method="item/started",
             turn_completed_required_fields=frozenset({"threadId", "turn"}),
             item_completed_required_fields=frozenset({"threadId", "turnId", "item"}),
             turn_required_fields=frozenset({"id", "items", "status"}),
@@ -461,6 +462,21 @@ def file_change_patch_contract(*, agent_events: bool = False) -> CodexProtocolCo
                 "phase": frozenset({"string", "null"}),
                 "text": frozenset({"string"}),
                 "type": frozenset({"string"}),
+            },
+            agent_message_delta_required_fields=frozenset(
+                {"threadId", "turnId", "itemId", "delta"}
+            ),
+            agent_message_delta_field_types={
+                "threadId": frozenset({"string"}),
+                "turnId": frozenset({"string"}),
+                "itemId": frozenset({"string"}),
+                "delta": frozenset({"string"}),
+            },
+            item_started_required_fields=frozenset({"threadId", "turnId", "item"}),
+            item_started_field_types={
+                "threadId": frozenset({"string"}),
+                "turnId": frozenset({"string"}),
+                "item": frozenset({"object"}),
             },
             agent_message_phase_values=frozenset({"commentary", "final_answer"}),
             agent_message_phase_optional=True,

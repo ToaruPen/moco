@@ -185,12 +185,22 @@ def required_agent_notification_variants() -> list[dict[str, JsonValue]]:
                 "turnId": {"type": "string"},
             },
         ),
+        schema_variant(
+            "item/agentMessage/delta",
+            params_title="AgentMessageDeltaNotification",
+            params_required={"delta", "itemId", "threadId", "turnId"},
+            params_properties={
+                "delta": {"type": "string"},
+                "itemId": {"type": "string"},
+                "threadId": {"type": "string"},
+                "turnId": {"type": "string"},
+            },
+        ),
+        item_started_notification_variant(),
     ]
 
 
-def item_started_notification_variant(
-    method: str = "activity/item-began",
-) -> dict[str, JsonValue]:
+def item_started_notification_variant(method: str = "item/started") -> dict[str, JsonValue]:
     return schema_variant(
         method,
         params_title="ItemStartedNotification",
@@ -744,13 +754,10 @@ def test_malformed_file_change_patch_schema_does_not_withdraw_agent_events(
     assert contract.file_change_patch_profile is None
 
 
-def test_agent_profile_derives_optional_item_started_method_and_outer_shape(
+def test_agent_profile_derives_item_started_and_delta_methods_and_outer_shape(
     tmp_path: Path,
 ) -> None:
-    notifications: list[JsonValue] = [
-        *required_agent_notification_variants(),
-        item_started_notification_variant(),
-    ]
+    notifications: list[JsonValue] = [*required_agent_notification_variants()]
     write_schema_bundle(
         tmp_path,
         client_variants=[],
@@ -762,7 +769,8 @@ def test_agent_profile_derives_optional_item_started_method_and_outer_shape(
 
     profile = contract.agent_event_profile
     assert profile is not None
-    assert profile.item_started_method == "activity/item-began"
+    assert profile.item_started_method == "item/started"
+    assert profile.agent_message_delta_method == "item/agentMessage/delta"
     assert profile.item_started_required_fields == frozenset({"item", "threadId", "turnId"})
     assert profile.item_started_field_types == {
         "item": frozenset({"object"}),
@@ -825,90 +833,74 @@ def test_agent_profile_rejects_a_required_string_with_overlapping_one_of(
     assert contract.agent_event_profile is None
 
 
-def test_unreadable_optional_item_started_keeps_terminal_agent_profile(
+def _without(title: str) -> list[JsonValue]:
+    """The agent notifications the current builds generate, less the one with this title."""
+    return [
+        variant
+        for variant in required_agent_notification_variants()
+        if cast(
+            "dict[str, JsonValue]", cast("dict[str, JsonValue]", variant["properties"])["params"]
+        ).get("title")
+        != title
+    ]
+
+
+_UNREADABLE_ITEM_STARTED = schema_variant(
+    "item/started",
+    params_title="ItemStartedNotification",
+    params_required={"item", "threadId"},
+    params_properties={"item": {"type": "object"}, "threadId": {"type": "string"}},
+)
+
+
+@pytest.mark.parametrize(
+    "notifications",
+    [
+        # The current builds generate every one of these events exactly once.
+        _without("AgentMessageDeltaNotification"),
+        _without("ItemStartedNotification"),
+        [*_without("ItemStartedNotification"), _UNREADABLE_ITEM_STARTED],
+        [
+            *_without("ItemStartedNotification"),
+            item_started_notification_variant("item/started-one"),
+            item_started_notification_variant("item/started-two"),
+        ],
+        [*_without("ItemStartedNotification"), item_started_notification_variant("item/completed")],
+    ],
+    ids=["no-delta", "no-item-started", "unreadable", "ambiguous", "method-collision"],
+)
+def test_agent_profile_requires_every_generated_progress_event(
     tmp_path: Path,
+    notifications: list[JsonValue],
 ) -> None:
-    unreadable_started = schema_variant(
-        "activity/item-began",
-        params_title="ItemStartedNotification",
-        params_required={"item", "threadId"},
-        params_properties={
-            "item": {"type": "object"},
-            "threadId": {"type": "string"},
+    write_schema_bundle(
+        tmp_path,
+        client_variants=[],
+        server_variants=[],
+        documents={"ServerNotification.json": {"oneOf": notifications}},
+    )
+
+    contract = load_generated_contract(tmp_path, version="fake")
+
+    assert contract.agent_event_profile is None
+
+
+def test_an_item_started_method_cannot_alias_another_event(tmp_path: Path) -> None:
+    write_schema_bundle(
+        tmp_path,
+        client_variants=[],
+        server_variants=[],
+        documents={
+            "ServerNotification.json": {
+                "oneOf": cast("list[JsonValue]", required_agent_notification_variants())
+            }
         },
     )
-    notifications: list[JsonValue] = [
-        *required_agent_notification_variants(),
-        unreadable_started,
-    ]
-    write_schema_bundle(
-        tmp_path,
-        client_variants=[],
-        server_variants=[],
-        documents={"ServerNotification.json": {"oneOf": notifications}},
-    )
-
-    contract = load_generated_contract(tmp_path, version="fake")
-
-    profile = contract.agent_event_profile
+    profile = load_generated_contract(tmp_path, version="fake").agent_event_profile
     assert profile is not None
-    assert profile.item_started_method is None
-
-
-def test_ambiguous_optional_item_started_keeps_terminal_agent_profile(
-    tmp_path: Path,
-) -> None:
-    notifications: list[JsonValue] = [
-        *required_agent_notification_variants(),
-        item_started_notification_variant("activity/item-began-one"),
-        item_started_notification_variant("activity/item-began-two"),
-    ]
-    write_schema_bundle(
-        tmp_path,
-        client_variants=[],
-        server_variants=[],
-        documents={"ServerNotification.json": {"oneOf": notifications}},
-    )
-
-    contract = load_generated_contract(tmp_path, version="fake")
-
-    profile = contract.agent_event_profile
-    assert profile is not None
-    assert profile.item_started_method is None
-
-
-def test_item_started_method_collision_keeps_only_terminal_agent_profile(
-    tmp_path: Path,
-) -> None:
-    notifications: list[JsonValue] = [
-        *required_agent_notification_variants(),
-        item_started_notification_variant("item/completed"),
-    ]
-    write_schema_bundle(
-        tmp_path,
-        client_variants=[],
-        server_variants=[],
-        documents={"ServerNotification.json": {"oneOf": notifications}},
-    )
-
-    contract = load_generated_contract(tmp_path, version="fake")
-
-    profile = contract.agent_event_profile
-    assert profile is not None
-    assert profile.item_completed_method == "item/completed"
-    assert profile.item_started_method is None
 
     with pytest.raises(CodexSchemaError):
-        replace(
-            profile,
-            item_started_method=profile.item_completed_method,
-            item_started_required_fields=frozenset({"item", "threadId", "turnId"}),
-            item_started_field_types={
-                "item": frozenset({"object"}),
-                "threadId": frozenset({"string"}),
-                "turnId": frozenset({"string"}),
-            },
-        )
+        replace(profile, item_started_method=profile.item_completed_method)
 
 
 def test_duplicate_file_change_patch_title_is_optional_fail_closed(tmp_path: Path) -> None:
@@ -1311,7 +1303,7 @@ def test_object_request_title_without_recognized_params_does_not_classify_method
     "variants",
     [
         [
-            schema_variant("one", params_title="AccountReadParams"),
+            schema_variant("one", params_title="GetAccountParams"),
             schema_variant("two", params_title="GetAccountParams"),
         ],
         [
@@ -3635,7 +3627,6 @@ def test_server_categories_aggregate_aliases_and_hide_unknown_methods(tmp_path: 
         ServerRequestCategory.DYNAMIC_TOOL_CALL: ("DynamicToolCallParams",),
         ServerRequestCategory.AUTH_TOKEN_REFRESH: ("ChatgptAuthTokensRefreshParams",),
         ServerRequestCategory.ATTESTATION: ("AttestationGenerateParams",),
-        ServerRequestCategory.CURRENT_TIME: ("CurrentTimeReadParams",),
     }
     variants: list[dict[str, JsonValue]] = []
     expected: dict[ServerRequestCategory, frozenset[str]] = {}
@@ -3657,6 +3648,30 @@ def test_server_categories_aggregate_aliases_and_hide_unknown_methods(tmp_path: 
     assert contract.server_request_categories == frozenset(ServerRequestCategory)
     assert contract.unclassified_server_request_count == 1
     assert "DO-NOT-EXPOSE-UNKNOWN" not in repr(contract.server_requests)
+
+
+@pytest.mark.parametrize(
+    ("client_title", "server_title"),
+    [("AccountReadParams", None), (None, "CurrentTimeReadParams")],
+)
+def test_a_title_no_current_build_generates_is_not_classified(
+    tmp_path: Path, client_title: str | None, server_title: str | None
+) -> None:
+    write_schema_bundle(
+        tmp_path,
+        client_variants=[schema_variant("account/read", params_title=client_title)]
+        if client_title
+        else [],
+        server_variants=[schema_variant("currentTime/read", params_title=server_title)]
+        if server_title
+        else [],
+    )
+
+    contract = load_generated_contract(tmp_path, version="fake")
+
+    assert contract.method(SemanticMethod.ACCOUNT_READ) is None
+    assert dict(contract.server_requests) == {}
+    assert contract.unclassified_server_request_count == (1 if server_title else 0)
 
 
 def test_server_variant_with_conflicting_category_signals_is_rejected(tmp_path: Path) -> None:
