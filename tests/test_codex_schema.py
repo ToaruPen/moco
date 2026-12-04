@@ -5347,10 +5347,109 @@ def test_command_approval_kind_preserves_the_generated_action_vocabulary(
     assert not profile.admits_member("kind", None)
 
 
+CURRENT_COMMAND_APPROVAL_KIND: dict[str, JsonValue] = {
+    "description": "Distinguishes a command approval from input sent to an existing terminal.",
+    "oneOf": [
+        {"type": "string", "enum": ["command", "writeStdin"]},
+        {
+            "description": "A managed checkpoint requiring a fresh human decision.",
+            "type": "string",
+            "enum": ["humanCommand"],
+        },
+    ],
+}
+
+
+@pytest.mark.parametrize("required_kind", [False, True])
+def test_command_approval_kind_admits_the_managed_checkpoint_vocabulary(
+    tmp_path: Path, required_kind: bool
+) -> None:
+    approval_bundle(
+        tmp_path,
+        command_properties=command_approval_properties(
+            overrides={
+                "kind": {
+                    "allOf": [{"$ref": "CommandExecutionApprovalKind.json"}],
+                    "default": "command",
+                    "description": "Kind of action under review.",
+                }
+            }
+        ),
+        command_required=frozenset({"threadId", "turnId", "itemId", "startedAtMs"})
+        | ({"kind"} if required_kind else set()),
+        documents={"CommandExecutionApprovalKind.json": CURRENT_COMMAND_APPROVAL_KIND},
+    )
+
+    contract = load_generated_contract(tmp_path, version="fake")
+    profile = contract.approval_profile(COMMAND_APPROVAL_METHOD)
+
+    assert profile is not None
+    assert ServerRequestCategory.COMMAND_APPROVAL in contract.adaptable_approval_categories
+    assert ("kind" in profile.required_members) is required_kind
+    for kind in ("command", "writeStdin", "humanCommand"):
+        assert profile.admits_member("kind", kind)
+    assert not profile.admits_member("kind", "future")
+    assert not profile.admits_member("kind", None)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        {"type": "string", "enum": ["command", "writeStdin", "humanCommand"]},
+        {
+            "oneOf": [
+                {"type": "string", "enum": ["command"]},
+                {"type": "string", "enum": ["writeStdin"]},
+            ]
+        },
+    ],
+)
+def test_command_approval_kind_is_judged_by_its_whole_vocabulary(
+    tmp_path: Path, kind: dict[str, JsonValue]
+) -> None:
+    approval_bundle(
+        tmp_path, command_properties=command_approval_properties(overrides={"kind": kind})
+    )
+
+    contract = load_generated_contract(tmp_path, version="fake")
+
+    assert contract.approval_profile(COMMAND_APPROVAL_METHOD) is not None
+
+
+_COMMAND_OR_STDIN: dict[str, JsonValue] = {"type": "string", "enum": ["command", "writeStdin"]}
+_HUMAN_COMMAND: dict[str, JsonValue] = {"type": "string", "enum": ["humanCommand"]}
+
+
 @pytest.mark.parametrize(
     "kind",
     [
         {"type": "string"},
+        {"type": "string", "enum": ["command", "humanCommand"]},
+        {"type": "string", "enum": ["command", "writeStdin", "humanCommand", "future"]},
+        {"oneOf": [_COMMAND_OR_STDIN, {"type": "string", "enum": ["future"]}]},
+        {"oneOf": [{"type": "string", "enum": ["command"]}, _HUMAN_COMMAND]},
+        {
+            "oneOf": [
+                _COMMAND_OR_STDIN,
+                {"type": "string", "enum": ["writeStdin", "humanCommand"]},
+            ]
+        },
+        {
+            "oneOf": [
+                _COMMAND_OR_STDIN,
+                {"type": ["string", "null"], "enum": ["humanCommand", None]},
+            ]
+        },
+        {"oneOf": [_COMMAND_OR_STDIN, {"type": "string"}]},
+        {"oneOf": [_COMMAND_OR_STDIN, _HUMAN_COMMAND, {}]},
+        {"oneOf": [_COMMAND_OR_STDIN, {"anyOf": [_HUMAN_COMMAND]}]},
+        {"oneOf": [_COMMAND_OR_STDIN, {"allOf": [_HUMAN_COMMAND]}]},
+        {"oneOf": [_COMMAND_OR_STDIN, {**_HUMAN_COMMAND, "const": "humanCommand"}]},
+        {"oneOf": [_COMMAND_OR_STDIN, _HUMAN_COMMAND], "enum": ["command", "writeStdin"]},
+        {"oneOf": [_COMMAND_OR_STDIN, _HUMAN_COMMAND], "const": "command"},
+        {"oneOf": [_COMMAND_OR_STDIN, _HUMAN_COMMAND], "type": "string"},
+        {"anyOf": [_COMMAND_OR_STDIN, _HUMAN_COMMAND]},
+        {"allOf": [{"oneOf": [_COMMAND_OR_STDIN, _HUMAN_COMMAND]}], "type": "string"},
         {"type": "string", "enum": ["command", "writeStdin", "future"]},
         {"type": "string", "enum": ["writeStdin"]},
         {"type": ["string", "null"], "enum": ["command", "writeStdin", None]},
@@ -5372,9 +5471,67 @@ def test_unknown_command_approval_kind_schema_remains_unadaptable(
     assert ServerRequestCategory.COMMAND_APPROVAL not in contract.adaptable_approval_categories
 
 
+_WIDE_KIND: dict[str, JsonValue] = {"oneOf": [{} for _ in range(20_001)]}
+# Every list stays within the breadth limit while the whole kind exceeds the node budget.
+_DEEP_KIND: dict[str, JsonValue] = {"oneOf": [{"anyOf": [{} for _ in range(50)]}] * 200}
+# Within both limits, but following its references would spend the shared visit budget.
+_KIND_REFERENCE_CHAIN: dict[str, JsonValue] = {
+    **{f"Kind{hop}.json": {"$ref": f"Kind{hop + 1}.json"} for hop in range(4)},
+    "Kind4.json": {"type": "string", "enum": ["command"]},
+}
+_REFERENCING_KIND: dict[str, JsonValue] = {
+    "oneOf": [{"anyOf": [{"$ref": "Kind0.json"}] * 40}] * 180
+}
+# Read once, these chains fit the shared visit budget; read twice, they would exhaust it.
+_LONG_REFERENCE_CHAIN: dict[str, JsonValue] = {
+    **{f"Long{hop}.json": {"$ref": f"Long{hop + 1}.json"} for hop in range(120)},
+    "Long120.json": {"type": "string", "enum": ["command"]},
+}
+_LONG_REFERENCING_KIND: dict[str, JsonValue] = {"oneOf": [{"$ref": "Long0.json"}] * 100}
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        _WIDE_KIND,
+        _DEEP_KIND,
+        {**_DEEP_KIND, "default": "writeStdin"},
+        {**_REFERENCING_KIND, "default": "writeStdin"},
+        _LONG_REFERENCING_KIND,
+    ],
+)
+def test_an_oversized_kind_refuses_only_the_command_approval(
+    tmp_path: Path, kind: dict[str, JsonValue]
+) -> None:
+    """An unreadable kind withdraws command approval without failing the whole probe."""
+    approval_bundle(
+        tmp_path,
+        command_properties=command_approval_properties(overrides={"kind": kind}),
+        documents={**_KIND_REFERENCE_CHAIN, **_LONG_REFERENCE_CHAIN},
+    )
+
+    contract = load_generated_contract(tmp_path, version="fake")
+
+    assert contract.approval_profile(COMMAND_APPROVAL_METHOD) is None
+    assert contract.adaptable_approval_categories == frozenset(
+        {ServerRequestCategory.FILE_CHANGE_APPROVAL}
+    )
+
+
 @pytest.mark.parametrize("default", ["command", "writeStdin", "future", None])
 @pytest.mark.parametrize(
-    "location", ["inline", "ref", "allOf-ref", "allOf-inline", "referenced-enum", "ref-chain"]
+    "location",
+    [
+        "inline",
+        "ref",
+        "allOf-ref",
+        "allOf-inline",
+        "referenced-enum",
+        "ref-chain",
+        "oneOf-branch",
+        "oneOf-branch-ref",
+        "allOf-ref-oneOf-branch",
+    ],
 )
 def test_command_approval_kind_defaults_are_checked_through_wrappers(
     tmp_path: Path, default: JsonValue, location: str
@@ -5388,6 +5545,12 @@ def test_command_approval_kind_defaults_are_checked_through_wrappers(
         "allOf-inline": {"allOf": [{**enum, "default": default}], "default": "command"},
         "referenced-enum": reference,
         "ref-chain": {"$ref": "IntermediateKind.json"},
+        "oneOf-branch": {"oneOf": [{**enum, "default": default}, _HUMAN_COMMAND]},
+        "oneOf-branch-ref": {"oneOf": [{**reference, "default": default}, _HUMAN_COMMAND]},
+        "allOf-ref-oneOf-branch": {
+            "allOf": [{"$ref": "CurrentKind.json"}],
+            "default": "command",
+        },
     }
     approval_bundle(
         tmp_path,
@@ -5397,6 +5560,7 @@ def test_command_approval_kind_defaults_are_checked_through_wrappers(
                 {**enum, "default": default} if location == "referenced-enum" else enum
             ),
             "IntermediateKind.json": {**reference, "default": default},
+            "CurrentKind.json": {"oneOf": [{**enum, "default": default}, _HUMAN_COMMAND]},
         },
     )
 

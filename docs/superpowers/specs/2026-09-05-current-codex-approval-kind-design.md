@@ -10,25 +10,34 @@
 | --- | --- | --- |
 | `kind: command` | コマンド実行の承認 | 実際の command、cwd、reason を既存 Reviewer に提示 |
 | `kind: writeStdin` | 既存端末への入力の承認 | 対象端末と入力の効果を説明できないため、公開前に拒否 |
+| `kind: humanCommand` | managed checkpoint の人による判断 | moco は `requiredHumanApproval` を宣言しないため届かない前提。届いても公開前に拒否 |
 | `kind` の省略 | default は `command` | コマンド承認として扱う |
 | 未知の kind・型・default | 既知の契約ではない | profile 生成または request 適応で拒否 |
 
 `kind` は optional、型は `command` と `writeStdin` の string enum で、現行生成物では
-`allOf` の単一参照と `default: command` を伴う。残る command approval のトップレベル項目は
-既存の family 定義内だった。旧実装は `kind` を未知のメンバーと判断し、command approval
+`allOf` の単一参照と `default: command` を伴う。2026-12-04、`codex-cli 0.171.0` と ChatGPT.app
+同梱の `0.173.0-alpha.4.1` では、参照先が `["command", "writeStdin"]` と `["humanCommand"]` の
+`oneOf` に変わった。`humanCommand` は `requiredHumanApproval` initialize capability を宣言した
+client にだけ送られる。残る command approval のトップレベル項目は既存の family 定義内だった。
+旧実装は `kind` を未知のメンバーと判断し、command approval
 profile を作らず、account 初期化前の broker handler 登録で停止していた。
 
 ## 境界での判定
 
 - 既知メンバーの集合へ `kind` を追加するのは modern command approval family だけとする。
-- enum 全体を型付き語彙 `CommandApprovalKind` と照合する。任意の string、未知の enum 値、
-  nullable、別型、説明できない合成 schema は受け入れない。
+- 値の集合全体を型付き語彙 `CommandApprovalKind` から作る2つの完全な語彙と照合する。
+  managed checkpoint 以前の `{command, writeStdin}` と、`humanCommand` を加えた3値である。
+  任意の string、未知の値、値の欠けた語彙、nullable、別型、説明できない合成 schema は受け入れない。
 - `allOf` の単一参照は、他の制約を持たない wrapper の場合だけ同じ enum として扱う。
+- 現行 Codex は語彙を `oneOf` の string enum 分岐に分ける。他の制約を持たない `oneOf` で、
+  各分岐が制約のない string enum、かつ分岐どうしの値が重ならない場合だけ、その和集合を
+  enum として扱う。
 - `kind` が schema にある場合、明記された default が `command` と異なれば profile を作らない。
-  `$ref` の併記項目と途中の参照先、受け入れる単一 `allOf` 内も解決前に検査し、default が
-  参照解決で捨てられて通常コマンドへ誤分類されることを防ぐ。
-- payload 全体の既存検証後、`writeStdin` は scope error にする。コマンド風のテキストや cwd が
-  あっても通常コマンドの承認へ変換しない。Reviewer の pending 件数も増やさない。
+  `$ref` の併記項目と途中の参照先、受け入れる単一 `allOf` 内、`oneOf` の各分岐も解決前に
+  検査し、default が参照解決で捨てられて通常コマンドへ誤分類されることを防ぐ。
+- payload 全体の既存検証後、`command` 以外の kind（`writeStdin`、`humanCommand`）は scope error
+  にする。コマンド風のテキストや cwd があっても通常コマンドの承認へ変換しない。Reviewer の
+  pending 件数も増やさない。
 - command・cwd の説明、thread/turn/item の相関、Reviewer による一回限りの
   accept/decline/cancel は既存契約を維持する。自動承認は加えない。
 - additional permissions、別 environment、network context、policy amendment は従来どおり

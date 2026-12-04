@@ -374,13 +374,15 @@ def file_change_profile(**overrides: object) -> ApprovalProfile:
     return ApprovalProfile(**members)  # type: ignore[arg-type]
 
 
-def command_kind_contract() -> CodexProtocolContract:
-    profile = command_profile(
-        member_contracts={
-            **COMMAND_CONTRACTS,
-            "kind": _ValueContract(all_of=(literal("command", "writeStdin"),)),
-        }
-    )
+# The kind schema before managed checkpoints, and the current one that also names them.
+COMMAND_KIND = _ValueContract(all_of=(literal("command", "writeStdin"),))
+MANAGED_CHECKPOINT_KIND = _ValueContract(
+    all_of=(_ValueContract(one_of=(literal("command", "writeStdin"), literal("humanCommand"))),)
+)
+
+
+def command_kind_contract(kind: _ValueContract = COMMAND_KIND) -> CodexProtocolContract:
+    profile = command_profile(member_contracts={**COMMAND_CONTRACTS, "kind": kind})
     return approval_contract(profiles={COMMAND_METHOD: profile, FILE_METHOD: file_change_profile()})
 
 
@@ -739,6 +741,38 @@ async def test_non_command_kind_never_reaches_the_reviewer(kind: JsonValue) -> N
     assert counts == []
     assert pending_reviews(interaction) == 0
     assert not any(secret in str(failure.value) for secret in SECRETS)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(anext(connection), 0.01)
+    interaction.close()
+
+
+@pytest.mark.parametrize("kind", [_OMITTED, "command"])
+def test_current_kind_schema_still_reviews_a_command(kind: object) -> None:
+    review = adapt_command(
+        command_params(kind=kind), contract=command_kind_contract(MANAGED_CHECKPOINT_KIND)
+    )
+
+    assert (review.command, review.cwd) == (COMMAND, CWD)
+    assert review.decisions == _ONE_SHOT
+
+
+@pytest.mark.parametrize("kind", ["humanCommand", "writeStdin"])
+async def test_admitted_non_command_kind_is_refused_before_the_reviewer(kind: str) -> None:
+    """A managed checkpoint moco never asked for is not shown as an ordinary command."""
+    contract = command_kind_contract(MANAGED_CHECKPOINT_KIND)
+    profile = contract.approval_profile(COMMAND_METHOD)
+    assert profile is not None
+    assert profile.admits_member("kind", kind)
+    interaction = broker(contract)
+    interaction.register_approval_handlers(Registrar())
+    counts = bind_pending_counts(interaction)
+    connection = interaction.connect_reviewer()
+
+    with pytest.raises(CodexSchemaError, match="scope cannot be explained"):
+        await asyncio.wait_for(interaction.review(command_request(kind=kind)), 0.1)
+
+    assert counts == []
+    assert pending_reviews(interaction) == 0
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(anext(connection), 0.01)
     interaction.close()
