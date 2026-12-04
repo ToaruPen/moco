@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -12,14 +16,18 @@ from moco.codex.schema import (
     VOICE_REQUIRED_METHODS,
     ApprovalCorrelation,
     ApprovalDecision,
+    CodexProtocolContract,
     CodexSchemaProbe,
     ParamsKind,
     SemanticMethod,
     ServerRequestCategory,
 )
-from moco.platform import resolve_codex_command
+from moco.platform import CodexCommand, resolve_codex_command
 
 pytestmark = pytest.mark.contract
+
+# The Codex package ChatGPT.app ships, and the manifest naming its entrypoint.
+_CHATGPT_CODEX_PACKAGE = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli")
 
 # What each approval family states about the request it is asking about.
 _CORRELATION_MEMBERS = {
@@ -37,10 +45,57 @@ _REQUIRED_SEMANTICS = (
 _OPTIONAL_SEMANTICS = frozenset(SemanticMethod) - _REQUIRED_SEMANTICS
 
 
+def _path_codex() -> CodexCommand | None:
+    """Return the PATH Codex when it is a different build from the unconfigured default."""
+    discovered = shutil.which("codex")
+    if discovered is None:
+        return None
+    command = resolve_codex_command((discovered,))
+    default = resolve_codex_command(None)
+    if os.path.realpath(command.argv[0]) == os.path.realpath(default.argv[0]):
+        return None
+    return command
+
+
+# moco supports the Codex builds installed here: the one an unconfigured moco resolves, and
+# the PATH CLI an operator may configure instead. Each must satisfy the whole contract.
+@pytest.fixture(scope="module", params=["default", "path"])
+def installed_codex(request: pytest.FixtureRequest) -> CodexCommand:
+    if request.param == "default":
+        return resolve_codex_command(None)
+    command = _path_codex()
+    if command is None:
+        pytest.skip("no separate PATH Codex is installed")
+    return command
+
+
+@pytest.fixture(scope="module")
+def installed_contract(installed_codex: CodexCommand) -> CodexProtocolContract:
+    return CodexSchemaProbe(installed_codex).probe_sync()
+
+
 @pytest.mark.integration
-def test_installed_codex_advertises_stage_b_core_semantics() -> None:
+@pytest.mark.skipif(sys.platform != "darwin", reason="ChatGPT.app ships Codex only on macOS")
+def test_unconfigured_codex_is_the_chatgpt_app_package_entrypoint() -> None:
+    manifest = _CHATGPT_CODEX_PACKAGE / "codex-package.json"
+    if not manifest.is_file():
+        pytest.skip("ChatGPT.app does not ship a Codex package here")
+    entrypoint = (
+        _CHATGPT_CODEX_PACKAGE / json.loads(manifest.read_text(encoding="utf-8"))["entrypoint"]
+    )
+    if not (entrypoint.is_file() and os.access(entrypoint, os.X_OK)):
+        pytest.skip("the ChatGPT.app Codex entrypoint is not executable here")
+
     command = resolve_codex_command(None)
-    contract = CodexSchemaProbe(command).probe_sync()
+
+    assert command == CodexCommand((str(entrypoint),))
+
+
+@pytest.mark.integration
+def test_installed_codex_advertises_stage_b_core_semantics(
+    installed_contract: CodexProtocolContract,
+) -> None:
+    contract = installed_contract
 
     assert contract.methods.keys() >= VOICE_REQUIRED_METHODS
     assert contract.missing_methods <= _OPTIONAL_SEMANTICS
@@ -54,9 +109,10 @@ def test_installed_codex_advertises_stage_b_core_semantics() -> None:
 
 
 @pytest.mark.integration
-def test_installed_codex_advertises_parameterless_managed_requirements_read() -> None:
-    command = resolve_codex_command(None)
-    contract = CodexSchemaProbe(command).probe_sync()
+def test_installed_codex_advertises_parameterless_managed_requirements_read(
+    installed_contract: CodexProtocolContract,
+) -> None:
+    contract = installed_contract
 
     requirements = contract.require_method(SemanticMethod.CONFIG_REQUIREMENTS_READ)
     assert requirements.name
@@ -65,9 +121,10 @@ def test_installed_codex_advertises_parameterless_managed_requirements_read() ->
 
 
 @pytest.mark.integration
-def test_installed_codex_accepts_the_production_realtime_start_payload() -> None:
-    command = resolve_codex_command(None)
-    contract = CodexSchemaProbe(command).probe_sync()
+def test_installed_codex_accepts_the_production_realtime_start_payload(
+    installed_contract: CodexProtocolContract,
+) -> None:
+    contract = installed_contract
 
     realtime = contract.require_method(SemanticMethod.THREAD_REALTIME_START)
     assert realtime.name
@@ -89,9 +146,10 @@ def test_installed_codex_accepts_the_production_realtime_start_payload() -> None
 
 
 @pytest.mark.integration
-def test_installed_codex_advertises_agent_execution_semantics() -> None:
-    command = resolve_codex_command(None)
-    contract = CodexSchemaProbe(command).probe_sync()
+def test_installed_codex_advertises_agent_execution_semantics(
+    installed_contract: CodexProtocolContract,
+) -> None:
+    contract = installed_contract
 
     assert contract.methods.keys() >= AGENT_READINESS_METHODS
     for semantic in AGENT_READINESS_METHODS:
@@ -108,9 +166,10 @@ def test_installed_codex_advertises_agent_execution_semantics() -> None:
 
 
 @pytest.mark.integration
-def test_installed_codex_approval_families_are_adaptable_per_raw_method() -> None:
-    command = resolve_codex_command(None)
-    contract = CodexSchemaProbe(command).probe_sync()
+def test_installed_codex_approval_families_are_adaptable_per_raw_method(
+    installed_contract: CodexProtocolContract,
+) -> None:
+    contract = installed_contract
 
     advertised = {
         method: category
@@ -151,9 +210,11 @@ def test_installed_codex_approval_families_are_adaptable_per_raw_method() -> Non
 
 
 @pytest.mark.integration
-def test_installed_codex_approval_contract_registers_with_the_production_broker() -> None:
-    command = resolve_codex_command(None)
-    contract = CodexSchemaProbe(command).probe_sync()
+def test_installed_codex_approval_contract_registers_with_the_production_broker(
+    installed_codex: CodexCommand,
+    installed_contract: CodexProtocolContract,
+) -> None:
+    command, contract = installed_codex, installed_contract
     broker = InteractionBroker(contract)
     pending_counts: list[int] = []
     broker.bind_pending_count_changed(pending_counts.append)
@@ -166,10 +227,11 @@ def test_installed_codex_approval_contract_registers_with_the_production_broker(
 
 
 @pytest.mark.integration
-def test_installed_codex_keeps_non_stage_b_categories_unadapted() -> None:
+def test_installed_codex_keeps_non_stage_b_categories_unadapted(
+    installed_contract: CodexProtocolContract,
+) -> None:
     """Extra categories may be discovered without claiming an unsupported adapter."""
-    command = resolve_codex_command(None)
-    contract = CodexSchemaProbe(command).probe_sync()
+    contract = installed_contract
 
     other = {
         method

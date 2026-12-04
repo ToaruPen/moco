@@ -651,7 +651,6 @@ class ServerRequestCategory(StrEnum):
     DYNAMIC_TOOL_CALL = "dynamic_tool_call"
     AUTH_TOKEN_REFRESH = "auth_token_refresh"  # noqa: S105
     ATTESTATION = "attestation"
-    CURRENT_TIME = "current_time"
 
 
 VOICE_REQUIRED_METHODS = frozenset(
@@ -700,11 +699,7 @@ class CommandApprovalKind(StrEnum):
     HUMAN_COMMAND = "humanCommand"
 
 
-# The complete action vocabularies Codex has generated, before and after managed checkpoints.
-_COMMAND_APPROVAL_KIND_VOCABULARIES = (
-    frozenset({CommandApprovalKind.COMMAND, CommandApprovalKind.WRITE_STDIN}),
-    frozenset(CommandApprovalKind),
-)
+_COMMAND_APPROVAL_KIND_VALUES = frozenset(CommandApprovalKind)
 
 
 class ApprovalCorrelation(StrEnum):
@@ -768,6 +763,35 @@ def _file_change_patch_witnesses() -> tuple[dict[str, object], ...]:
     )
 
 
+# The members, and their JSON types, each progress event must require for AgentSession to
+# correlate it with a turn and item.
+_AGENT_MESSAGE_DELTA_EVIDENCE: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "threadId": frozenset({"string"}),
+        "turnId": frozenset({"string"}),
+        "itemId": frozenset({"string"}),
+        "delta": frozenset({"string"}),
+    }
+)
+_ITEM_STARTED_EVIDENCE: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "threadId": frozenset({"string"}),
+        "turnId": frozenset({"string"}),
+        "item": frozenset({"object"}),
+    }
+)
+
+
+def _states_evidence(
+    required: frozenset[str],
+    types: Mapping[str, frozenset[str]],
+    evidence: Mapping[str, frozenset[str]],
+) -> bool:
+    return required >= evidence.keys() and all(
+        types.get(name) == expected for name, expected in evidence.items()
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AgentEventProfile:
     """The smallest generated evidence needed to own one Agent turn safely.
@@ -779,7 +803,8 @@ class AgentEventProfile:
 
     turn_completed_method: str
     item_completed_method: str
-    agent_message_delta_method: str | None
+    agent_message_delta_method: str
+    item_started_method: str
     turn_completed_required_fields: frozenset[str]
     item_completed_required_fields: frozenset[str]
     turn_required_fields: frozenset[str]
@@ -788,6 +813,10 @@ class AgentEventProfile:
     item_completed_field_types: Mapping[str, frozenset[str]]
     turn_field_types: Mapping[str, frozenset[str]]
     agent_message_field_types: Mapping[str, frozenset[str]]
+    agent_message_delta_required_fields: frozenset[str]
+    agent_message_delta_field_types: Mapping[str, frozenset[str]]
+    item_started_required_fields: frozenset[str]
+    item_started_field_types: Mapping[str, frozenset[str]]
     agent_message_phase_values: frozenset[str]
     agent_message_phase_optional: bool
     turn_status_values: frozenset[str]
@@ -796,8 +825,6 @@ class AgentEventProfile:
     failed_status: str
     in_progress_status: str
     agent_message_type: str = "agentMessage"
-    agent_message_delta_required_fields: frozenset[str] = frozenset()
-    agent_message_delta_field_types: Mapping[str, frozenset[str]] = MappingProxyType({})
     thread_id_field: str = "threadId"
     turn_id_field: str = "turnId"
     item_field: str = "item"
@@ -809,19 +836,19 @@ class AgentEventProfile:
     status_field: str = "status"
     item_id_field: str = "itemId"
     delta_field: str = "delta"
-    item_started_method: str | None = None
-    item_started_required_fields: frozenset[str] = frozenset()
-    item_started_field_types: Mapping[str, frozenset[str]] = MappingProxyType({})
 
-    def __post_init__(self) -> None:  # noqa: C901, PLR0912
-        for method in (
+    def __post_init__(self) -> None:  # noqa: C901
+        # Each event is its own generated method, so one notification never means two.
+        methods = (
             self.turn_completed_method,
             self.item_completed_method,
             self.agent_message_delta_method,
             self.item_started_method,
-        ):
-            if method is not None and (type(method) is not str or not method):
-                raise CodexSchemaError(_INVALID_CONTRACT)
+        )
+        if any(type(method) is not str or not method for method in methods):
+            raise CodexSchemaError(_INVALID_CONTRACT)
+        if len(set(methods)) != len(methods):
+            raise CodexSchemaError(_INVALID_CONTRACT)
         for names in (
             self.turn_completed_required_fields,
             self.item_completed_required_fields,
@@ -846,15 +873,15 @@ class AgentEventProfile:
         ):
             field_map = getattr(self, attribute)
             object.__setattr__(self, attribute, _freeze_agent_field_types(field_map))
-        if (self.item_started_method is None) != (
-            not self.item_started_required_fields and not self.item_started_field_types
+        if not _states_evidence(
+            self.agent_message_delta_required_fields,
+            self.agent_message_delta_field_types,
+            _AGENT_MESSAGE_DELTA_EVIDENCE,
+        ) or not _states_evidence(
+            self.item_started_required_fields,
+            self.item_started_field_types,
+            _ITEM_STARTED_EVIDENCE,
         ):
-            raise CodexSchemaError(_INVALID_CONTRACT)
-        if self.item_started_method is not None and self.item_started_method in {
-            self.turn_completed_method,
-            self.item_completed_method,
-            self.agent_message_delta_method,
-        }:
             raise CodexSchemaError(_INVALID_CONTRACT)
         if not {"commentary", "final_answer"} <= self.agent_message_phase_values:
             raise CodexSchemaError(_INVALID_CONTRACT)
@@ -893,7 +920,7 @@ class AgentEventProfile:
 class ApprovalProfile:
     """One raw approval method moco can read and answer, as one effective schema spells it.
 
-    The profile carries what differs between builds and families: which params members
+    The profile carries what differs between families: which params members
     exist and what each one may hold, which of them the build requires, which ones would
     widen the reviewed scope, which identifiers the family states, and the exact JSON value
     each reviewer decision is answered with. A profile exists only when every declared
@@ -1459,9 +1486,9 @@ class CodexProtocolContract:
     # Server requests stay discoverable by category for later slices, while only a raw
     # method with a profile here can be read into a review and answered.
     approval_profiles: Mapping[str, ApprovalProfile] = MappingProxyType({})
-    # The generated notification evidence AgentSession needs.  Older or synthetic bundles
-    # may omit ServerNotification.json; those contracts remain useful for other probes but
-    # cannot advertise Agent readiness.
+    # The generated notification evidence AgentSession needs. A bundle without a readable
+    # ServerNotification.json stays useful for other probes but cannot advertise Agent
+    # readiness.
     agent_event_profile: AgentEventProfile | None = None
     # This notification is optional evidence. Its absence cannot withdraw Agent admission;
     # only a modern file approval that needs the evidence then fails closed.
@@ -1653,7 +1680,7 @@ class _InvocationSpec:
 
 _CLIENT_SIGNALS: dict[SemanticMethod, _SemanticSignals] = {
     SemanticMethod.ACCOUNT_READ: _SemanticSignals(
-        frozenset({"GetAccountParams", "AccountReadParams"}),
+        frozenset({"GetAccountParams"}),
         frozenset({"Account/readRequest"}),
     ),
     SemanticMethod.CONFIG_READ: _SemanticSignals(
@@ -1806,7 +1833,6 @@ _SERVER_PARAM_CATEGORIES: dict[ServerRequestCategory, frozenset[str]] = {
     ServerRequestCategory.DYNAMIC_TOOL_CALL: frozenset({"DynamicToolCallParams"}),
     ServerRequestCategory.AUTH_TOKEN_REFRESH: frozenset({"ChatgptAuthTokensRefreshParams"}),
     ServerRequestCategory.ATTESTATION: frozenset({"AttestationGenerateParams"}),
-    ServerRequestCategory.CURRENT_TIME: frozenset({"CurrentTimeReadParams"}),
 }
 
 
@@ -1860,11 +1886,11 @@ class _ApprovalSpec:
 
     The entry states what each member of that family means and which response document
     proves the decisions. Nothing here is believed on its own: a profile is built only if
-    the effective schema declares every named member with a shape the meaning allows, every
-    declared member compiles into a checkable contract, and the response document spells
-    exactly the vocabulary the entry expects, including a value for each decision moco may
-    send. A family whose advertised method has no profile withdraws Stage B readiness, so
-    every family a retained build advertises is described here.
+    the effective schema declares exactly the members named here, each with a shape the
+    meaning allows, every declared member compiles into a checkable contract, and the
+    response document spells exactly the vocabulary the entry expects, including a value for
+    each decision moco may send. A family whose advertised method has no profile withdraws
+    Stage B readiness, so every family the current builds advertise is described here.
     """
 
     category: ServerRequestCategory
@@ -1880,7 +1906,7 @@ class _ApprovalSpec:
     # family at all.
     ignored_members: Mapping[str, frozenset[str]]
     absent_or_null_members: frozenset[str]
-    decisions: Mapping[ApprovalDecision, tuple[JsonValue, ...]]
+    decisions: Mapping[ApprovalDecision, JsonValue]
     # Values this family's schema may spell that moco never sends: a decision outliving the
     # request under review, and an outcome only the app server itself reports.
     unsent_decisions: frozenset[str]
@@ -1909,29 +1935,27 @@ class _ApprovalSpec:
 
 
 def _one_shot(
-    accept: JsonValue, decline: tuple[JsonValue, ...], cancel: JsonValue
-) -> Mapping[ApprovalDecision, tuple[JsonValue, ...]]:
-    """Name the values one family may answer each reviewer decision with, most exact first."""
+    accept: JsonValue, decline: JsonValue, cancel: JsonValue
+) -> Mapping[ApprovalDecision, JsonValue]:
+    """Name the value one family answers each reviewer decision with."""
     return MappingProxyType(
         {
-            ApprovalDecision.ACCEPT: (accept,),
+            ApprovalDecision.ACCEPT: accept,
             ApprovalDecision.DECLINE: decline,
-            ApprovalDecision.CANCEL: (cancel,),
+            ApprovalDecision.CANCEL: cancel,
         }
     )
 
 
 # The newer families spell one string per decision.
-_ONE_SHOT_WIRE = _one_shot("accept", ("decline",), "cancel")
+_ONE_SHOT_WIRE = _one_shot("accept", "decline", "cancel")
 # The legacy families spell the same three refusable decisions in the older vocabulary. Their
-# refusal changed shape between retained builds: the older ones spell a plain `denied`, the
-# newer one an object carrying the rejection text a reviewer would have typed. moco has no
+# refusal is an object carrying the rejection text a reviewer would have typed. moco has no
 # such text and must not invent one, so the empty string is sent - and only where that exact
 # response schema proves an unconstrained string is a value the member accepts.
-_LEGACY_WIRE = _one_shot("approved", ("denied", {"denied": {"rejection": ""}}), "abort")
-# The member every observed build names its decision offer with, when it declares one at
-# all. No retained legacy bundle does, so the legacy families read the whole one-shot set;
-# a build that starts declaring it narrows the offer instead of being left unprofiled.
+_LEGACY_WIRE = _one_shot("approved", {"denied": {"rejection": ""}}, "abort")
+# The member the newer command family names its decision offer with. No other family
+# declares one, so those read the whole one-shot set.
 _OFFER_MEMBER = "availableDecisions"
 _LEGACY_UNSENT_DECISIONS = frozenset(
     {"approved_for_session", "approved_mcp_policy_amendment", "timed_out"}
@@ -1985,7 +2009,6 @@ _APPROVAL_SPECS: Mapping[str, _ApprovalSpec] = MappingProxyType(
             integer_members=frozenset({"startedAtMs"}),
             ignored_members=_NO_IGNORED_MEMBERS,
             absent_or_null_members=frozenset({"grantRoot"}),
-            offer_member=_OFFER_MEMBER,
             decisions=_ONE_SHOT_WIRE,
             unsent_decisions=frozenset({"acceptForSession"}),
             unsent_variants=frozenset(),
@@ -2006,7 +2029,6 @@ _APPROVAL_SPECS: Mapping[str, _ApprovalSpec] = MappingProxyType(
             unsent_decisions=_LEGACY_UNSENT_DECISIONS,
             unsent_variants=_LEGACY_UNSENT_VARIANTS,
             argv_member="command",
-            offer_member=_OFFER_MEMBER,
         ),
         "ApplyPatchApprovalParams": _ApprovalSpec(
             category=ServerRequestCategory.FILE_CHANGE_APPROVAL,
@@ -2021,7 +2043,6 @@ _APPROVAL_SPECS: Mapping[str, _ApprovalSpec] = MappingProxyType(
             decisions=_LEGACY_WIRE,
             unsent_decisions=_LEGACY_UNSENT_DECISIONS,
             unsent_variants=_LEGACY_UNSENT_VARIANTS,
-            offer_member=_OFFER_MEMBER,
             changes_member="fileChanges",
             change_shape=_LEGACY_FILE_CHANGE_SHAPE,
         ),
@@ -2061,17 +2082,16 @@ def _require_family_shape(
     """
     if not _approval_shape_matches(spec, declared, profile.required_members):
         raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
-    if profile.absent_or_null_members != spec.absent_or_null_members & declared:
+    if profile.absent_or_null_members != spec.absent_or_null_members:
         raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
-    offer_member = spec.offer_member if spec.offer_member in declared else None
     if (profile.argv_member, profile.changes_member, profile.offer_member) != (
         spec.argv_member,
         spec.changes_member,
-        offer_member,
+        spec.offer_member,
     ):
         raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
-    if offer_member is not None:
-        offer_contract = profile.member_contracts[offer_member]
+    if spec.offer_member is not None:
+        offer_contract = profile.member_contracts[spec.offer_member]
         if offer_contract.items != profile.decision_contract:
             raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
     for name, contract in profile.member_contracts.items():
@@ -2087,14 +2107,13 @@ def _require_family_decisions(
     """Refuse a profile answering with a value this family or its own schema would not send.
 
     Both halves matter. A value the family never lists would answer a one-shot review with a
-    standing grant or another build's word for it; a value this build's own decision schema
+    standing grant or another family's word for it; a value this build's own decision schema
     refuses would be rejected by the app server after the reviewer already decided.
     """
     for decision, frozen in frozen_decisions.items():
         wire = _materialize_json(frozen)
         key = _json_value_key(wire)
-        listed = spec.decisions.get(decision, ())
-        if key is None or key not in {_json_value_key(value) for value in listed}:
+        if key is None or key != _json_value_key(spec.decisions[decision]):
             raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
         if not decision_contract.admits(wire):
             raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
@@ -2589,7 +2608,6 @@ def _build_agent_event_profile(  # noqa: C901, PLR0912, PLR0915
         }
     )
     events: dict[str, tuple[str, _ResolvedSchema]] = {}
-    ambiguous_optional_events: set[str] = set()
     for raw_variant in _one_of(root):
         variant, variant_path, variant_stack = resolver.resolve(raw_variant, base_path)
         properties = _properties(variant)
@@ -2607,18 +2625,11 @@ def _build_agent_event_profile(  # noqa: C901, PLR0912, PLR0915
         if not matches:
             continue
         semantic = matches[0]
-        if semantic in ambiguous_optional_events:
-            continue
         if semantic in events:
-            if semantic == "item_started":
-                events.pop(semantic)
-                ambiguous_optional_events.add(semantic)
-                continue
             raise CodexSchemaError(_AMBIGUOUS_SCHEMA)
         events[semantic] = (method, params)
 
-    required_events = {"turn_completed", "item_completed"}
-    if not required_events <= events.keys():
+    if events.keys() != signal_titles.keys():
         raise CodexSchemaError(_INVALID_SCHEMA)
 
     turn_completed_method, turn_completed = events["turn_completed"]
@@ -2696,54 +2707,13 @@ def _build_agent_event_profile(  # noqa: C901, PLR0912, PLR0915
     if phase_types is None or not phase_types <= frozenset({"string", "null"}):
         raise CodexSchemaError(_INVALID_SCHEMA)
 
-    delta_method: str | None = None
-    delta_types: Mapping[str, frozenset[str]] = {}
-    delta_required: frozenset[str] = frozenset()
-    if "agent_message_delta" in events:
-        delta_method, delta = events["agent_message_delta"]
-        delta_required, delta_types, _ = _event_object_profile(delta, resolver)
-        _event_require_fields(
-            delta_required,
-            delta_types,
-            {
-                "threadId": frozenset({"string"}),
-                "turnId": frozenset({"string"}),
-                "itemId": frozenset({"string"}),
-                "delta": frozenset({"string"}),
-            },
-        )
+    delta_method, delta = events["agent_message_delta"]
+    delta_required, delta_types, _ = _event_object_profile(delta, resolver)
+    _event_require_fields(delta_required, delta_types, _AGENT_MESSAGE_DELTA_EVIDENCE)
 
-    item_started_method: str | None = None
-    item_started_required: frozenset[str] = frozenset()
-    item_started_types: Mapping[str, frozenset[str]] = {}
-    if "item_started" in events:
-        try:
-            item_started_method, item_started = events["item_started"]
-            item_started_required, item_started_types, _ = _event_object_profile(
-                item_started,
-                resolver,
-            )
-            _event_require_fields(
-                item_started_required,
-                item_started_types,
-                {
-                    "threadId": frozenset({"string"}),
-                    "turnId": frozenset({"string"}),
-                    "item": frozenset({"object"}),
-                },
-            )
-        except CodexSchemaError:
-            item_started_method = None
-            item_started_required = frozenset()
-            item_started_types = {}
-    if item_started_method in {
-        turn_completed_method,
-        item_completed_method,
-        delta_method,
-    }:
-        item_started_method = None
-        item_started_required = frozenset()
-        item_started_types = {}
+    item_started_method, item_started = events["item_started"]
+    item_started_required, item_started_types, _ = _event_object_profile(item_started, resolver)
+    _event_require_fields(item_started_required, item_started_types, _ITEM_STARTED_EVIDENCE)
 
     return AgentEventProfile(
         turn_completed_method=turn_completed_method,
@@ -2808,11 +2778,8 @@ def _event_require_fields(
     types: Mapping[str, frozenset[str]],
     expected: Mapping[str, frozenset[str]],
 ) -> None:
-    if not set(expected) <= required:
+    if not _states_evidence(required, types, expected):
         raise CodexSchemaError(_INVALID_SCHEMA)
-    for name, expected_types in expected.items():
-        if types.get(name) != expected_types:
-            raise CodexSchemaError(_INVALID_SCHEMA)
 
 
 def _event_types(resolved: _ResolvedSchema, resolver: _SchemaResolver) -> frozenset[str]:
@@ -3024,12 +2991,11 @@ def _build_approval_profile(
         offered = _offered_decision_contract(spec, params, resolver, offer_member)
         if offered is None or offered != decision_contract:
             return None
-    declared = frozenset(contracts)
     return ApprovalProfile(
         category=spec.category,
         correlation=spec.correlation,
         required_members=required,
-        absent_or_null_members=spec.absent_or_null_members & declared,
+        absent_or_null_members=spec.absent_or_null_members,
         member_contracts=contracts,
         argv_member=spec.argv_member,
         changes_member=spec.changes_member,
@@ -3068,8 +3034,7 @@ def _approval_members(
         if not _approval_member_admits(spec, name, contract):
             return None
         contracts[name] = contract
-    offer_member = spec.offer_member if spec.offer_member in declared else None
-    return contracts, required, offer_member
+    return contracts, required, spec.offer_member
 
 
 def _approval_shape_matches(
@@ -3077,14 +3042,11 @@ def _approval_shape_matches(
     declared: frozenset[str],
     required: frozenset[str],
 ) -> bool:
-    """Report whether one build declares and requires the members this family needs."""
-    named = {member for member in (spec.argv_member, spec.changes_member) if member is not None}
+    """Report whether one build declares exactly this family's members and requires its own."""
     return (
         required <= declared
-        and declared <= spec.known_members
+        and declared == spec.known_members
         and spec.correlation_members <= required
-        and spec.displayed_members <= declared
-        and named <= declared
         and required.isdisjoint(spec.absent_or_null_members)
     )
 
@@ -3133,16 +3095,17 @@ def _approval_scalar_member_admits(
 
 
 def _command_approval_kind_admits(contract: _ValueContract) -> bool:
-    """Prove a complete action vocabulary, including the kinds moco must refuse."""
-    # Generated descriptions/defaults can wrap this enum in a single allOf reference.
-    # Only an otherwise unconstrained wrapper is equivalent to the enum itself.
-    if len(contract.all_of) == 1 and contract == _ValueContract(all_of=contract.all_of):
-        contract = contract.all_of[0]
-    # Newer builds split the enum into oneOf branches; disjoint plain branches are its union.
-    if contract.one_of and contract == _ValueContract(one_of=contract.one_of):
-        branches = contract.one_of
-    else:
-        branches = (contract,)
+    """Prove the complete action vocabulary, including the kinds moco must refuse.
+
+    The generated kind wraps one reference in an otherwise unconstrained allOf, and that
+    reference splits the vocabulary into disjoint plain string-enum oneOf branches.
+    """
+    if len(contract.all_of) != 1 or contract != _ValueContract(all_of=contract.all_of):
+        return False
+    vocabulary = contract.all_of[0]
+    branches = vocabulary.one_of
+    if not branches or vocabulary != _ValueContract(one_of=branches):
+        return False
     string = frozenset({"string"})
     if not all(
         branch.enum and branch == _ValueContract(types=string, enum=branch.enum)
@@ -3150,11 +3113,11 @@ def _command_approval_kind_admits(contract: _ValueContract) -> bool:
     ):
         return False
     values = [value for branch in branches for value in branch.enum or ()]
-    return any(
-        len(values) == len(vocabulary)
-        and frozenset(values) == frozenset(_json_value_key(kind.value) for kind in vocabulary)
-        and all(contract.admits(kind.value) for kind in vocabulary)
-        for vocabulary in _COMMAND_APPROVAL_KIND_VOCABULARIES
+    return (
+        len(values) == len(_COMMAND_APPROVAL_KIND_VALUES)
+        and frozenset(values)
+        == frozenset(_json_value_key(kind.value) for kind in _COMMAND_APPROVAL_KIND_VALUES)
+        and all(contract.admits(kind.value) for kind in _COMMAND_APPROVAL_KIND_VALUES)
     )
 
 
@@ -3333,17 +3296,15 @@ def _answerable_decisions(
     spelled: set[str],
     named: dict[str, frozenset[str]],
 ) -> _DecisionContract | None:
-    """Choose the value each reviewer decision is sent as, from what this build spells.
+    """Read the value each reviewer decision is sent as from what this build spells.
 
-    A family may spell one decision differently between builds, so the entry lists the
-    values it may take in order and the first one this vocabulary proves is chosen. Every
-    remaining value must be one the entry already knows moco never sends, otherwise this
-    build offers a decision moco only half understands and the family stays unprofiled.
+    Every remaining value must be one the entry already knows moco never sends, otherwise
+    this build offers a decision moco only half understands and the family stays unprofiled.
     """
     chosen: dict[ApprovalDecision, JsonValue] = {}
     answered: set[str] = set()
-    for decision, candidates in spec.decisions.items():
-        picked = _decision_candidate(candidates, spelled, named)
+    for decision, candidate in spec.decisions.items():
+        picked = _decision_candidate(candidate, spelled, named)
         if picked is None:
             return None
         name, value = picked
@@ -3361,21 +3322,18 @@ def _answerable_decisions(
 
 
 def _decision_candidate(
-    candidates: tuple[JsonValue, ...],
+    candidate: JsonValue,
     spelled: set[str],
     named: dict[str, frozenset[str]],
 ) -> tuple[str, JsonValue] | None:
-    """Return the first listed value this vocabulary spells, named by its variant."""
-    for candidate in candidates:
-        if isinstance(candidate, str):
-            if candidate in spelled:
-                return candidate, candidate
-            continue
-        if not isinstance(candidate, dict) or len(candidate) != 1:  # pragma: no cover - table
-            continue
-        name, members = next(iter(candidate.items()))
-        if isinstance(members, dict) and named.get(name) == frozenset(members):
-            return name, candidate
+    """Return the family's value when this vocabulary spells it, named by its variant."""
+    if isinstance(candidate, str):
+        return (candidate, candidate) if candidate in spelled else None
+    if not isinstance(candidate, dict) or len(candidate) != 1:  # pragma: no cover - table
+        return None
+    name, members = next(iter(candidate.items()))
+    if isinstance(members, dict) and named.get(name) == frozenset(members):
+        return name, candidate
     return None
 
 
