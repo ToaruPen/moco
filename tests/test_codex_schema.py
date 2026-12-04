@@ -5471,13 +5471,25 @@ def test_unknown_command_approval_kind_schema_remains_unadaptable(
     assert ServerRequestCategory.COMMAND_APPROVAL not in contract.adaptable_approval_categories
 
 
-def test_an_oversized_kind_refuses_only_the_command_approval(tmp_path: Path) -> None:
-    """Defaults are read only from an admitted kind, never from branches past the limit."""
+_WIDE_KIND: dict[str, JsonValue] = {"oneOf": [{} for _ in range(20_001)]}
+# Every list stays within the breadth limit while the whole kind exceeds the node budget.
+_DEEP_KIND: dict[str, JsonValue] = {"oneOf": [{"anyOf": [{} for _ in range(50)]}] * 200}
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        _WIDE_KIND,
+        _DEEP_KIND,
+        {**_DEEP_KIND, "default": "writeStdin"},
+    ],
+)
+def test_an_oversized_kind_refuses_only_the_command_approval(
+    tmp_path: Path, kind: dict[str, JsonValue]
+) -> None:
+    """An unreadable kind withdraws command approval without failing the whole probe."""
     approval_bundle(
-        tmp_path,
-        command_properties=command_approval_properties(
-            overrides={"kind": {"oneOf": [{} for _ in range(20_001)]}}
-        ),
+        tmp_path, command_properties=command_approval_properties(overrides={"kind": kind})
     )
 
     contract = load_generated_contract(tmp_path, version="fake")

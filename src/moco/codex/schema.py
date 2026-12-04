@@ -2992,7 +2992,7 @@ def _approval_profile(
         return None
     try:
         return _build_approval_profile(spec, params, resolver)
-    except CodexSchemaError:
+    except (CodexSchemaError, _BudgetExhaustedError):
         return None
 
 
