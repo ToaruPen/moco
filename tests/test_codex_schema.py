@@ -5471,6 +5471,23 @@ def test_unknown_command_approval_kind_schema_remains_unadaptable(
     assert ServerRequestCategory.COMMAND_APPROVAL not in contract.adaptable_approval_categories
 
 
+def test_an_oversized_kind_refuses_only_the_command_approval(tmp_path: Path) -> None:
+    """Defaults are read only from an admitted kind, never from branches past the limit."""
+    approval_bundle(
+        tmp_path,
+        command_properties=command_approval_properties(
+            overrides={"kind": {"oneOf": [{} for _ in range(20_001)]}}
+        ),
+    )
+
+    contract = load_generated_contract(tmp_path, version="fake")
+
+    assert contract.approval_profile(COMMAND_APPROVAL_METHOD) is None
+    assert contract.adaptable_approval_categories == frozenset(
+        {ServerRequestCategory.FILE_CHANGE_APPROVAL}
+    )
+
+
 @pytest.mark.parametrize("default", ["command", "writeStdin", "future", None])
 @pytest.mark.parametrize(
     "location",
