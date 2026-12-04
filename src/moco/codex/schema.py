@@ -700,11 +700,7 @@ class CommandApprovalKind(StrEnum):
     HUMAN_COMMAND = "humanCommand"
 
 
-# The complete action vocabularies Codex has generated, before and after managed checkpoints.
-_COMMAND_APPROVAL_KIND_VOCABULARIES = (
-    frozenset({CommandApprovalKind.COMMAND, CommandApprovalKind.WRITE_STDIN}),
-    frozenset(CommandApprovalKind),
-)
+_COMMAND_APPROVAL_KIND_VALUES = frozenset(CommandApprovalKind)
 
 
 class ApprovalCorrelation(StrEnum):
@@ -893,7 +889,7 @@ class AgentEventProfile:
 class ApprovalProfile:
     """One raw approval method moco can read and answer, as one effective schema spells it.
 
-    The profile carries what differs between builds and families: which params members
+    The profile carries what differs between families: which params members
     exist and what each one may hold, which of them the build requires, which ones would
     widen the reviewed scope, which identifiers the family states, and the exact JSON value
     each reviewer decision is answered with. A profile exists only when every declared
@@ -1860,11 +1856,11 @@ class _ApprovalSpec:
 
     The entry states what each member of that family means and which response document
     proves the decisions. Nothing here is believed on its own: a profile is built only if
-    the effective schema declares every named member with a shape the meaning allows, every
-    declared member compiles into a checkable contract, and the response document spells
-    exactly the vocabulary the entry expects, including a value for each decision moco may
-    send. A family whose advertised method has no profile withdraws Stage B readiness, so
-    every family a retained build advertises is described here.
+    the effective schema declares exactly the members named here, each with a shape the
+    meaning allows, every declared member compiles into a checkable contract, and the
+    response document spells exactly the vocabulary the entry expects, including a value for
+    each decision moco may send. A family whose advertised method has no profile withdraws
+    Stage B readiness, so every family the current builds advertise is described here.
     """
 
     category: ServerRequestCategory
@@ -1880,7 +1876,7 @@ class _ApprovalSpec:
     # family at all.
     ignored_members: Mapping[str, frozenset[str]]
     absent_or_null_members: frozenset[str]
-    decisions: Mapping[ApprovalDecision, tuple[JsonValue, ...]]
+    decisions: Mapping[ApprovalDecision, JsonValue]
     # Values this family's schema may spell that moco never sends: a decision outliving the
     # request under review, and an outcome only the app server itself reports.
     unsent_decisions: frozenset[str]
@@ -1909,29 +1905,27 @@ class _ApprovalSpec:
 
 
 def _one_shot(
-    accept: JsonValue, decline: tuple[JsonValue, ...], cancel: JsonValue
-) -> Mapping[ApprovalDecision, tuple[JsonValue, ...]]:
-    """Name the values one family may answer each reviewer decision with, most exact first."""
+    accept: JsonValue, decline: JsonValue, cancel: JsonValue
+) -> Mapping[ApprovalDecision, JsonValue]:
+    """Name the value one family answers each reviewer decision with."""
     return MappingProxyType(
         {
-            ApprovalDecision.ACCEPT: (accept,),
+            ApprovalDecision.ACCEPT: accept,
             ApprovalDecision.DECLINE: decline,
-            ApprovalDecision.CANCEL: (cancel,),
+            ApprovalDecision.CANCEL: cancel,
         }
     )
 
 
 # The newer families spell one string per decision.
-_ONE_SHOT_WIRE = _one_shot("accept", ("decline",), "cancel")
+_ONE_SHOT_WIRE = _one_shot("accept", "decline", "cancel")
 # The legacy families spell the same three refusable decisions in the older vocabulary. Their
-# refusal changed shape between retained builds: the older ones spell a plain `denied`, the
-# newer one an object carrying the rejection text a reviewer would have typed. moco has no
+# refusal is an object carrying the rejection text a reviewer would have typed. moco has no
 # such text and must not invent one, so the empty string is sent - and only where that exact
 # response schema proves an unconstrained string is a value the member accepts.
-_LEGACY_WIRE = _one_shot("approved", ("denied", {"denied": {"rejection": ""}}), "abort")
-# The member every observed build names its decision offer with, when it declares one at
-# all. No retained legacy bundle does, so the legacy families read the whole one-shot set;
-# a build that starts declaring it narrows the offer instead of being left unprofiled.
+_LEGACY_WIRE = _one_shot("approved", {"denied": {"rejection": ""}}, "abort")
+# The member the newer command family names its decision offer with. No other family
+# declares one, so those read the whole one-shot set.
 _OFFER_MEMBER = "availableDecisions"
 _LEGACY_UNSENT_DECISIONS = frozenset(
     {"approved_for_session", "approved_mcp_policy_amendment", "timed_out"}
@@ -1985,7 +1979,6 @@ _APPROVAL_SPECS: Mapping[str, _ApprovalSpec] = MappingProxyType(
             integer_members=frozenset({"startedAtMs"}),
             ignored_members=_NO_IGNORED_MEMBERS,
             absent_or_null_members=frozenset({"grantRoot"}),
-            offer_member=_OFFER_MEMBER,
             decisions=_ONE_SHOT_WIRE,
             unsent_decisions=frozenset({"acceptForSession"}),
             unsent_variants=frozenset(),
@@ -2006,7 +1999,6 @@ _APPROVAL_SPECS: Mapping[str, _ApprovalSpec] = MappingProxyType(
             unsent_decisions=_LEGACY_UNSENT_DECISIONS,
             unsent_variants=_LEGACY_UNSENT_VARIANTS,
             argv_member="command",
-            offer_member=_OFFER_MEMBER,
         ),
         "ApplyPatchApprovalParams": _ApprovalSpec(
             category=ServerRequestCategory.FILE_CHANGE_APPROVAL,
@@ -2021,7 +2013,6 @@ _APPROVAL_SPECS: Mapping[str, _ApprovalSpec] = MappingProxyType(
             decisions=_LEGACY_WIRE,
             unsent_decisions=_LEGACY_UNSENT_DECISIONS,
             unsent_variants=_LEGACY_UNSENT_VARIANTS,
-            offer_member=_OFFER_MEMBER,
             changes_member="fileChanges",
             change_shape=_LEGACY_FILE_CHANGE_SHAPE,
         ),
@@ -2061,17 +2052,16 @@ def _require_family_shape(
     """
     if not _approval_shape_matches(spec, declared, profile.required_members):
         raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
-    if profile.absent_or_null_members != spec.absent_or_null_members & declared:
+    if profile.absent_or_null_members != spec.absent_or_null_members:
         raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
-    offer_member = spec.offer_member if spec.offer_member in declared else None
     if (profile.argv_member, profile.changes_member, profile.offer_member) != (
         spec.argv_member,
         spec.changes_member,
-        offer_member,
+        spec.offer_member,
     ):
         raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
-    if offer_member is not None:
-        offer_contract = profile.member_contracts[offer_member]
+    if spec.offer_member is not None:
+        offer_contract = profile.member_contracts[spec.offer_member]
         if offer_contract.items != profile.decision_contract:
             raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
     for name, contract in profile.member_contracts.items():
@@ -2087,14 +2077,13 @@ def _require_family_decisions(
     """Refuse a profile answering with a value this family or its own schema would not send.
 
     Both halves matter. A value the family never lists would answer a one-shot review with a
-    standing grant or another build's word for it; a value this build's own decision schema
+    standing grant or another family's word for it; a value this build's own decision schema
     refuses would be rejected by the app server after the reviewer already decided.
     """
     for decision, frozen in frozen_decisions.items():
         wire = _materialize_json(frozen)
         key = _json_value_key(wire)
-        listed = spec.decisions.get(decision, ())
-        if key is None or key not in {_json_value_key(value) for value in listed}:
+        if key is None or key != _json_value_key(spec.decisions[decision]):
             raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
         if not decision_contract.admits(wire):
             raise CodexSchemaError(_INVALID_APPROVAL_PROFILE)
@@ -3024,12 +3013,11 @@ def _build_approval_profile(
         offered = _offered_decision_contract(spec, params, resolver, offer_member)
         if offered is None or offered != decision_contract:
             return None
-    declared = frozenset(contracts)
     return ApprovalProfile(
         category=spec.category,
         correlation=spec.correlation,
         required_members=required,
-        absent_or_null_members=spec.absent_or_null_members & declared,
+        absent_or_null_members=spec.absent_or_null_members,
         member_contracts=contracts,
         argv_member=spec.argv_member,
         changes_member=spec.changes_member,
@@ -3068,8 +3056,7 @@ def _approval_members(
         if not _approval_member_admits(spec, name, contract):
             return None
         contracts[name] = contract
-    offer_member = spec.offer_member if spec.offer_member in declared else None
-    return contracts, required, offer_member
+    return contracts, required, spec.offer_member
 
 
 def _approval_shape_matches(
@@ -3077,14 +3064,11 @@ def _approval_shape_matches(
     declared: frozenset[str],
     required: frozenset[str],
 ) -> bool:
-    """Report whether one build declares and requires the members this family needs."""
-    named = {member for member in (spec.argv_member, spec.changes_member) if member is not None}
+    """Report whether one build declares exactly this family's members and requires its own."""
     return (
         required <= declared
-        and declared <= spec.known_members
+        and declared == spec.known_members
         and spec.correlation_members <= required
-        and spec.displayed_members <= declared
-        and named <= declared
         and required.isdisjoint(spec.absent_or_null_members)
     )
 
@@ -3133,16 +3117,17 @@ def _approval_scalar_member_admits(
 
 
 def _command_approval_kind_admits(contract: _ValueContract) -> bool:
-    """Prove a complete action vocabulary, including the kinds moco must refuse."""
-    # Generated descriptions/defaults can wrap this enum in a single allOf reference.
-    # Only an otherwise unconstrained wrapper is equivalent to the enum itself.
-    if len(contract.all_of) == 1 and contract == _ValueContract(all_of=contract.all_of):
-        contract = contract.all_of[0]
-    # Newer builds split the enum into oneOf branches; disjoint plain branches are its union.
-    if contract.one_of and contract == _ValueContract(one_of=contract.one_of):
-        branches = contract.one_of
-    else:
-        branches = (contract,)
+    """Prove the complete action vocabulary, including the kinds moco must refuse.
+
+    The generated kind wraps one reference in an otherwise unconstrained allOf, and that
+    reference splits the vocabulary into disjoint plain string-enum oneOf branches.
+    """
+    if len(contract.all_of) != 1 or contract != _ValueContract(all_of=contract.all_of):
+        return False
+    vocabulary = contract.all_of[0]
+    branches = vocabulary.one_of
+    if not branches or vocabulary != _ValueContract(one_of=branches):
+        return False
     string = frozenset({"string"})
     if not all(
         branch.enum and branch == _ValueContract(types=string, enum=branch.enum)
@@ -3150,11 +3135,11 @@ def _command_approval_kind_admits(contract: _ValueContract) -> bool:
     ):
         return False
     values = [value for branch in branches for value in branch.enum or ()]
-    return any(
-        len(values) == len(vocabulary)
-        and frozenset(values) == frozenset(_json_value_key(kind.value) for kind in vocabulary)
-        and all(contract.admits(kind.value) for kind in vocabulary)
-        for vocabulary in _COMMAND_APPROVAL_KIND_VOCABULARIES
+    return (
+        len(values) == len(_COMMAND_APPROVAL_KIND_VALUES)
+        and frozenset(values)
+        == frozenset(_json_value_key(kind.value) for kind in _COMMAND_APPROVAL_KIND_VALUES)
+        and all(contract.admits(kind.value) for kind in _COMMAND_APPROVAL_KIND_VALUES)
     )
 
 
@@ -3333,17 +3318,15 @@ def _answerable_decisions(
     spelled: set[str],
     named: dict[str, frozenset[str]],
 ) -> _DecisionContract | None:
-    """Choose the value each reviewer decision is sent as, from what this build spells.
+    """Read the value each reviewer decision is sent as from what this build spells.
 
-    A family may spell one decision differently between builds, so the entry lists the
-    values it may take in order and the first one this vocabulary proves is chosen. Every
-    remaining value must be one the entry already knows moco never sends, otherwise this
-    build offers a decision moco only half understands and the family stays unprofiled.
+    Every remaining value must be one the entry already knows moco never sends, otherwise
+    this build offers a decision moco only half understands and the family stays unprofiled.
     """
     chosen: dict[ApprovalDecision, JsonValue] = {}
     answered: set[str] = set()
-    for decision, candidates in spec.decisions.items():
-        picked = _decision_candidate(candidates, spelled, named)
+    for decision, candidate in spec.decisions.items():
+        picked = _decision_candidate(candidate, spelled, named)
         if picked is None:
             return None
         name, value = picked
@@ -3361,21 +3344,18 @@ def _answerable_decisions(
 
 
 def _decision_candidate(
-    candidates: tuple[JsonValue, ...],
+    candidate: JsonValue,
     spelled: set[str],
     named: dict[str, frozenset[str]],
 ) -> tuple[str, JsonValue] | None:
-    """Return the first listed value this vocabulary spells, named by its variant."""
-    for candidate in candidates:
-        if isinstance(candidate, str):
-            if candidate in spelled:
-                return candidate, candidate
-            continue
-        if not isinstance(candidate, dict) or len(candidate) != 1:  # pragma: no cover - table
-            continue
-        name, members = next(iter(candidate.items()))
-        if isinstance(members, dict) and named.get(name) == frozenset(members):
-            return name, candidate
+    """Return the family's value when this vocabulary spells it, named by its variant."""
+    if isinstance(candidate, str):
+        return (candidate, candidate) if candidate in spelled else None
+    if not isinstance(candidate, dict) or len(candidate) != 1:  # pragma: no cover - table
+        return None
+    name, members = next(iter(candidate.items()))
+    if isinstance(members, dict) and named.get(name) == frozenset(members):
+        return name, candidate
     return None
 
 

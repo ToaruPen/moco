@@ -5018,12 +5018,26 @@ def decision_response_document(decision: dict[str, JsonValue]) -> dict[str, Json
     }
 
 
+# The action vocabulary the current builds generate: plain disjoint string-enum branches.
+CURRENT_COMMAND_APPROVAL_KIND: dict[str, JsonValue] = {
+    "description": "Distinguishes a command approval from input sent to an existing terminal.",
+    "oneOf": [
+        {"type": "string", "enum": ["command", "writeStdin"]},
+        {
+            "description": "A managed checkpoint requiring a fresh human decision.",
+            "type": "string",
+            "enum": ["humanCommand"],
+        },
+    ],
+}
+
+
 def command_approval_properties(
     *,
-    offer: bool = True,
     overrides: dict[str, JsonValue] | None = None,
     removed: frozenset[str] = frozenset(),
 ) -> dict[str, JsonValue]:
+    """Every member the current builds declare, in the shapes moco reads them as."""
     properties: dict[str, JsonValue] = {
         "threadId": {"type": "string"},
         "turnId": {"type": "string"},
@@ -5039,12 +5053,13 @@ def command_approval_properties(
         "proposedExecpolicyAmendment": {"type": ["array", "null"]},
         "proposedNetworkPolicyAmendments": {"type": ["array", "null"]},
         "additionalPermissions": {"type": ["object", "null"]},
+        "kind": {
+            "allOf": [CURRENT_COMMAND_APPROVAL_KIND],
+            "default": "command",
+            "description": "Kind of action under review.",
+        },
+        "availableDecisions": {"type": ["array", "null"], "items": command_decision_schema()},
     }
-    if offer:
-        properties["availableDecisions"] = {
-            "type": ["array", "null"],
-            "items": command_decision_schema(),
-        }
     properties.update(overrides or {})
     for name in removed:
         properties.pop(name, None)
@@ -5183,13 +5198,14 @@ def file_change_schema(
 
 def legacy_decision_schema(
     *,
-    denied_object: bool = False,
+    plain_refusal: bool = False,
     rejection: dict[str, JsonValue] | None = None,
-    mcp_policy_amendment: bool = False,
 ) -> dict[str, JsonValue]:
-    """The legacy vocabulary, whose refusal changed shape between retained builds."""
+    """The legacy vocabulary the current builds generate, refusal carrying rejection text."""
     refusal: dict[str, JsonValue] = (
-        {
+        decision_string("denied")
+        if plain_refusal
+        else {
             "type": "object",
             "additionalProperties": False,
             "required": ["denied"],
@@ -5201,15 +5217,13 @@ def legacy_decision_schema(
                 }
             },
         }
-        if denied_object
-        else decision_string("denied")
     )
     return {
         "oneOf": [
             decision_string("approved"),
             decision_object("approved_execpolicy_amendment", "proposed_execpolicy_amendment"),
             decision_string("approved_for_session"),
-            *([decision_string("approved_mcp_policy_amendment")] if mcp_policy_amendment else []),
+            decision_string("approved_mcp_policy_amendment"),
             decision_object("network_policy_amendment", "network_policy_amendment"),
             refusal,
             decision_string("timed_out"),
@@ -5221,9 +5235,8 @@ def legacy_decision_schema(
 def legacy_approval_bundle(
     bundle: Path,
     *,
-    denied_object: bool = False,
+    plain_refusal: bool = False,
     rejection: dict[str, JsonValue] | None = None,
-    mcp_policy_amendment: bool = False,
     command_properties: dict[str, JsonValue] | None = None,
     command_required: frozenset[str] = frozenset(
         {"callId", "command", "conversationId", "cwd", "parsedCmd"}
@@ -5266,11 +5279,7 @@ def legacy_approval_bundle(
             "reason": {"type": ["string", "null"]},
         },
     )
-    decision = legacy_decision_schema(
-        denied_object=denied_object,
-        rejection=rejection,
-        mcp_policy_amendment=mcp_policy_amendment,
-    )
+    decision = legacy_decision_schema(plain_refusal=plain_refusal, rejection=rejection)
     approval_bundle(
         bundle,
         extra_variants=[legacy_command, legacy_file],
@@ -5314,52 +5323,6 @@ def test_approval_profiles_are_read_from_the_generated_request_and_response(
     assert contract.adaptable_approval_categories == STAGE_B_REQUIRED_SERVER_REQUEST_CATEGORIES
 
 
-@pytest.mark.parametrize("referenced", [False, True])
-@pytest.mark.parametrize("required_kind", [False, True])
-def test_command_approval_kind_preserves_the_generated_action_vocabulary(
-    tmp_path: Path, referenced: bool, required_kind: bool
-) -> None:
-    kind: dict[str, JsonValue] = {"type": "string", "enum": ["command", "writeStdin"]}
-    documents: dict[str, JsonValue] = {}
-    if referenced:
-        documents["CommandExecutionApprovalKind.json"] = kind
-        kind = {
-            "allOf": [{"$ref": "CommandExecutionApprovalKind.json"}],
-            "default": "command",
-        }
-    approval_bundle(
-        tmp_path,
-        command_properties=command_approval_properties(overrides={"kind": kind}),
-        command_required=frozenset({"threadId", "turnId", "itemId", "startedAtMs"})
-        | ({"kind"} if required_kind else set()),
-        documents=documents,
-    )
-
-    profile = load_generated_contract(tmp_path, version="fake").approval_profile(
-        COMMAND_APPROVAL_METHOD
-    )
-
-    assert profile is not None
-    assert ("kind" in profile.required_members) is required_kind
-    assert profile.admits_member("kind", "command")
-    assert profile.admits_member("kind", "writeStdin")
-    assert not profile.admits_member("kind", "future")
-    assert not profile.admits_member("kind", None)
-
-
-CURRENT_COMMAND_APPROVAL_KIND: dict[str, JsonValue] = {
-    "description": "Distinguishes a command approval from input sent to an existing terminal.",
-    "oneOf": [
-        {"type": "string", "enum": ["command", "writeStdin"]},
-        {
-            "description": "A managed checkpoint requiring a fresh human decision.",
-            "type": "string",
-            "enum": ["humanCommand"],
-        },
-    ],
-}
-
-
 @pytest.mark.parametrize("required_kind", [False, True])
 def test_command_approval_kind_admits_the_managed_checkpoint_vocabulary(
     tmp_path: Path, required_kind: bool
@@ -5392,30 +5355,6 @@ def test_command_approval_kind_admits_the_managed_checkpoint_vocabulary(
     assert not profile.admits_member("kind", None)
 
 
-@pytest.mark.parametrize(
-    "kind",
-    [
-        {"type": "string", "enum": ["command", "writeStdin", "humanCommand"]},
-        {
-            "oneOf": [
-                {"type": "string", "enum": ["command"]},
-                {"type": "string", "enum": ["writeStdin"]},
-            ]
-        },
-    ],
-)
-def test_command_approval_kind_is_judged_by_its_whole_vocabulary(
-    tmp_path: Path, kind: dict[str, JsonValue]
-) -> None:
-    approval_bundle(
-        tmp_path, command_properties=command_approval_properties(overrides={"kind": kind})
-    )
-
-    contract = load_generated_contract(tmp_path, version="fake")
-
-    assert contract.approval_profile(COMMAND_APPROVAL_METHOD) is not None
-
-
 _COMMAND_OR_STDIN: dict[str, JsonValue] = {"type": "string", "enum": ["command", "writeStdin"]}
 _HUMAN_COMMAND: dict[str, JsonValue] = {"type": "string", "enum": ["humanCommand"]}
 
@@ -5423,6 +5362,22 @@ _HUMAN_COMMAND: dict[str, JsonValue] = {"type": "string", "enum": ["humanCommand
 @pytest.mark.parametrize(
     "kind",
     [
+        # Vocabularies and wrappers only builds before managed checkpoints generated.
+        _COMMAND_OR_STDIN,
+        {"allOf": [_COMMAND_OR_STDIN], "default": "command"},
+        {"type": "string", "enum": ["command", "writeStdin", "humanCommand"]},
+        {"allOf": [{"type": "string", "enum": ["command", "writeStdin", "humanCommand"]}]},
+        {"oneOf": [_COMMAND_OR_STDIN, _HUMAN_COMMAND]},
+        {
+            "allOf": [
+                {
+                    "oneOf": [
+                        {"type": "string", "enum": ["command"]},
+                        {"type": "string", "enum": ["writeStdin"]},
+                    ]
+                }
+            ]
+        },
         {"type": "string"},
         {"type": "string", "enum": ["command", "humanCommand"]},
         {"type": "string", "enum": ["command", "writeStdin", "humanCommand", "future"]},
@@ -5521,46 +5476,35 @@ def test_an_oversized_kind_refuses_only_the_command_approval(
 @pytest.mark.parametrize("default", ["command", "writeStdin", "future", None])
 @pytest.mark.parametrize(
     "location",
-    [
-        "inline",
-        "ref",
-        "allOf-ref",
-        "allOf-inline",
-        "referenced-enum",
-        "ref-chain",
-        "oneOf-branch",
-        "oneOf-branch-ref",
-        "allOf-ref-oneOf-branch",
-    ],
+    ["wrapper", "allOf-ref", "ref-chain", "referenced", "oneOf-branch", "oneOf-branch-ref"],
 )
 def test_command_approval_kind_defaults_are_checked_through_wrappers(
     tmp_path: Path, default: JsonValue, location: str
 ) -> None:
-    enum: dict[str, JsonValue] = {"type": "string", "enum": ["command", "writeStdin"]}
-    reference: dict[str, JsonValue] = {"$ref": "CommandExecutionApprovalKind.json"}
-    kinds: dict[str, JsonValue] = {
-        "inline": {**enum, "default": default},
-        "ref": {**reference, "default": default},
-        "allOf-ref": {"allOf": [{**reference, "default": default}], "default": "command"},
-        "allOf-inline": {"allOf": [{**enum, "default": default}], "default": "command"},
-        "referenced-enum": reference,
-        "ref-chain": {"$ref": "IntermediateKind.json"},
-        "oneOf-branch": {"oneOf": [{**enum, "default": default}, _HUMAN_COMMAND]},
-        "oneOf-branch-ref": {"oneOf": [{**reference, "default": default}, _HUMAN_COMMAND]},
-        "allOf-ref-oneOf-branch": {
-            "allOf": [{"$ref": "CurrentKind.json"}],
-            "default": "command",
-        },
+    """A default anywhere along the generated kind must still mean a command."""
+    stated = {"default": default}
+    enum_ref: dict[str, JsonValue] = {"$ref": "CommandOrStdin.json"}
+    kind_ref: dict[str, JsonValue] = {"$ref": "CommandExecutionApprovalKind.json"}
+    vocabulary: dict[str, JsonValue] = {"oneOf": [_COMMAND_OR_STDIN, _HUMAN_COMMAND]}
+    wrappers: dict[str, JsonValue] = {
+        "wrapper": {"allOf": [kind_ref], **stated},
+        "allOf-ref": {"allOf": [{**kind_ref, **stated}], "default": "command"},
+        "ref-chain": {"allOf": [{"$ref": "IntermediateKind.json"}], "default": "command"},
+    }
+    vocabularies: dict[str, JsonValue] = {
+        "referenced": {**vocabulary, **stated},
+        "oneOf-branch": {"oneOf": [{**_COMMAND_OR_STDIN, **stated}, _HUMAN_COMMAND]},
+        "oneOf-branch-ref": {"oneOf": [{**enum_ref, **stated}, _HUMAN_COMMAND]},
     }
     approval_bundle(
         tmp_path,
-        command_properties=command_approval_properties(overrides={"kind": kinds[location]}),
+        command_properties=command_approval_properties(
+            overrides={"kind": wrappers.get(location, {"allOf": [kind_ref], "default": "command"})}
+        ),
         documents={
-            "CommandExecutionApprovalKind.json": (
-                {**enum, "default": default} if location == "referenced-enum" else enum
-            ),
-            "IntermediateKind.json": {**reference, "default": default},
-            "CurrentKind.json": {"oneOf": [{**enum, "default": default}, _HUMAN_COMMAND]},
+            "CommandExecutionApprovalKind.json": vocabularies.get(location, vocabulary),
+            "IntermediateKind.json": {**kind_ref, **stated},
+            "CommandOrStdin.json": _COMMAND_OR_STDIN,
         },
     )
 
@@ -5710,27 +5654,66 @@ def test_a_response_value_two_variants_admit_leaves_the_family_unadaptable(
     assert contract.approval_profile(COMMAND_APPROVAL_METHOD) is None
 
 
-def test_a_build_without_the_optional_members_reports_the_narrower_profile(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "removed",
+    sorted(set(command_approval_properties()) - {"threadId", "turnId", "itemId", "startedAtMs"}),
+)
+def test_a_command_approval_without_a_generated_member_is_unadaptable(
+    tmp_path: Path, removed: str
 ) -> None:
-    """The retained Windows observation declares neither started-at nor a decision offer."""
+    """The current builds declare every member, so a narrower family is not one moco reads."""
+    approval_bundle(
+        tmp_path, command_properties=command_approval_properties(removed=frozenset({removed}))
+    )
+
+    contract = load_generated_contract(tmp_path, version="fake")
+
+    assert contract.approval_profile(COMMAND_APPROVAL_METHOD) is None
+    assert ServerRequestCategory.COMMAND_APPROVAL not in contract.adaptable_approval_categories
+
+
+def test_an_approval_family_without_its_started_at_member_is_unadaptable(tmp_path: Path) -> None:
     approval_bundle(
         tmp_path,
-        command_properties=command_approval_properties(
-            offer=False,
-            removed=frozenset({"startedAtMs"}),
-        ),
+        command_properties=command_approval_properties(removed=frozenset({"startedAtMs"})),
         command_required=frozenset({"threadId", "turnId", "itemId"}),
         file_properties=file_approval_properties(removed=frozenset({"startedAtMs"})),
     )
 
     contract = load_generated_contract(tmp_path, version="fake")
 
-    profile = contract.approval_profile(COMMAND_APPROVAL_METHOD)
-    assert profile is not None
-    assert profile.required_members == frozenset({"threadId", "turnId", "itemId"})
-    assert profile.offer_member is None
-    assert "startedAtMs" not in profile.declared_members
+    assert contract.approval_profile(COMMAND_APPROVAL_METHOD) is None
+    assert contract.approval_profile(FILE_APPROVAL_METHOD) is None
+    assert contract.adaptable_approval_categories == frozenset()
+
+
+def test_a_decision_offer_on_a_family_the_current_builds_never_offer_is_unadaptable(
+    tmp_path: Path,
+) -> None:
+    approval_bundle(
+        tmp_path,
+        file_properties=file_approval_properties(
+            overrides={
+                "availableDecisions": {"type": ["array", "null"], "items": file_decision_schema()}
+            }
+        ),
+    )
+
+    contract = load_generated_contract(tmp_path, version="fake")
+
+    assert contract.approval_profile(FILE_APPROVAL_METHOD) is None
+    assert contract.approval_profile(COMMAND_APPROVAL_METHOD) is not None
+
+
+def test_a_legacy_plain_refusal_is_unprofiled(tmp_path: Path) -> None:
+    """The current builds spell the legacy refusal only as an object carrying rejection text."""
+    legacy_approval_bundle(tmp_path, plain_refusal=True)
+
+    contract = load_generated_contract(tmp_path, version="fake")
+
+    assert contract.approval_profile(LEGACY_COMMAND_METHOD) is None
+    assert contract.approval_profile(LEGACY_FILE_METHOD) is None
+    assert contract.adaptable_approval_categories == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -6044,7 +6027,7 @@ def test_a_legacy_family_is_profiled_from_its_own_params_and_response(tmp_path: 
     assert profile.changes_member is None
     assert dict(profile.decisions) == {
         ApprovalDecision.ACCEPT: "approved",
-        ApprovalDecision.DECLINE: "denied",
+        ApprovalDecision.DECLINE: {"denied": {"rejection": ""}},
         ApprovalDecision.CANCEL: "abort",
     }
     file_profile = contract.approval_profile(LEGACY_FILE_METHOD)
@@ -6056,7 +6039,7 @@ def test_a_legacy_family_is_profiled_from_its_own_params_and_response(tmp_path: 
 def test_legacy_mcp_policy_amendment_stays_unsent_without_withdrawing_profiles(
     tmp_path: Path,
 ) -> None:
-    legacy_approval_bundle(tmp_path, denied_object=True, mcp_policy_amendment=True)
+    legacy_approval_bundle(tmp_path)
 
     contract = load_generated_contract(tmp_path, version="fake")
 
@@ -6103,8 +6086,8 @@ def test_a_legacy_move_destination_from_generic_additional_properties_stays_unpr
 
 
 def test_a_legacy_object_refusal_is_answered_with_a_schema_valid_witness(tmp_path: Path) -> None:
-    """The newer builds spell the legacy refusal as an object carrying rejection text."""
-    legacy_approval_bundle(tmp_path, denied_object=True)
+    """The current builds spell the legacy refusal as an object carrying rejection text."""
+    legacy_approval_bundle(tmp_path)
 
     contract = load_generated_contract(tmp_path, version="fake")
 
@@ -6127,7 +6110,7 @@ def test_a_legacy_object_refusal_without_a_provable_witness_is_unprofiled(
     rejection: dict[str, JsonValue],
 ) -> None:
     """The empty rejection is sent only where that exact schema proves it is a value."""
-    legacy_approval_bundle(tmp_path, denied_object=True, rejection=rejection)
+    legacy_approval_bundle(tmp_path, rejection=rejection)
 
     contract = load_generated_contract(tmp_path, version="fake")
 
@@ -6183,128 +6166,6 @@ def test_an_unadvertised_method_has_no_profile(tmp_path: Path) -> None:
     assert contract.approval_profile(cast("str", 7)) is None
 
 
-def retained_bundles() -> list[Path]:
-    """Every generated bundle retained from an observed Codex build, if any is present."""
-    artifacts = Path(__file__).resolve().parents[1] / ".codex" / "artifacts"
-    if not artifacts.is_dir():
-        return []
-    return sorted(
-        candidate
-        for candidate in artifacts.glob("schema-probe-*/*/*")
-        if (candidate / "ServerRequest.json").is_file()
-    )
-
-
-def test_every_retained_bundle_reports_adaptable_stage_b_approvals() -> None:
-    bundles = retained_bundles()
-    if not bundles:
-        pytest.skip("no retained generated bundle is present")
-
-    for bundle in bundles:
-        contract = load_generated_contract(
-            bundle,
-            version="retained",
-            experimental_schema=bundle.name == "experimental",
-        )
-        assert contract.agent_event_profile is not None
-        thread_start = contract.method(SemanticMethod.THREAD_START)
-        assert thread_start is not None
-        assert thread_start.semantic_fields == frozenset(
-            {"cwd", "ephemeral", "sandbox", "approvalPolicy"}
-        )
-        assert contract.agent_event_profile.turn_completed_method == "turn/completed"
-        assert contract.agent_event_profile.item_completed_method == "item/completed"
-        assert contract.agent_event_profile.agent_message_delta_method == (
-            "item/agentMessage/delta"
-        )
-        assert contract.agent_event_profile.turn_status_values == frozenset(
-            {"completed", "interrupted", "failed", "inProgress"}
-        )
-        if "moco-stage-b-schema" in str(bundle):
-            assert (
-                "completedAtMs" not in contract.agent_event_profile.item_completed_required_fields
-            )
-        else:
-            assert "completedAtMs" in contract.agent_event_profile.item_completed_required_fields
-        advertised = {
-            method: category
-            for category, methods in contract.server_requests.items()
-            for method in methods
-        }
-        assert contract.server_request_categories >= STAGE_B_REQUIRED_SERVER_REQUEST_CATEGORIES
-        assert contract.adaptable_approval_categories == STAGE_B_REQUIRED_SERVER_REQUEST_CATEGORIES
-        assert contract.approval_profiles.keys() <= advertised.keys()
-        # Every alias a required category advertises must be readable, whichever one a live
-        # turn chooses.
-        for method, category in advertised.items():
-            if category in STAGE_B_REQUIRED_SERVER_REQUEST_CATEGORIES:
-                assert contract.approval_profile(method) is not None
-        stated_changes = 0
-        for method, profile in contract.approval_profiles.items():
-            assert advertised[method] is profile.category
-            assert profile.required_members >= _CORRELATION_MEMBERS[profile.correlation]
-            assert profile.required_members <= profile.declared_members
-            assert profile.declared_members == frozenset(profile.member_contracts)
-            assert profile.offer_member is None or profile.offer_member in profile.declared_members
-            wires = [profile.wire_decision(decision) for decision in ApprovalDecision]
-            assert profile.decisions.keys() == set(ApprovalDecision)
-            assert all(profile.admits_decision(wire) for wire in wires)
-            assert len({json.dumps(wire, sort_keys=True) for wire in wires}) == len(wires)
-            if profile.changes_member is None:
-                assert profile.change_shape is None
-                continue
-            stated_changes += 1
-            shape = profile.change_shape
-            assert shape is not None
-            # Every build stating its own changed files must still admit a move that names
-            # where the file ends up, or the review could not disclose what accept covers.
-            changes = profile.member_contracts[profile.changes_member]
-            assert changes.admits(
-                {
-                    "source": {
-                        shape.kind_member: "update",
-                        "unified_diff": "",
-                        shape.destination_member: "destination",
-                    }
-                }
-            )
-        # Every retained build advertises a family that states its own changed files, so no
-        # bundle passes this test by having none.
-        assert stated_changes
-
-
-def test_retained_bundles_differ_in_the_members_and_offers_they_declare() -> None:
-    """No single required-member set or decision offer is true of every observed build."""
-    bundles = retained_bundles()
-    if not bundles:
-        pytest.skip("no retained generated bundle is present")
-
-    required: set[frozenset[str]] = set()
-    offers: set[str | None] = set()
-    refusals: set[str] = set()
-    correlations: set[ApprovalCorrelation] = set()
-    unadaptable: set[str] = set()
-    for bundle in bundles:
-        contract = load_generated_contract(bundle, version="retained")
-        advertised = {method for methods in contract.server_requests.values() for method in methods}
-        unadaptable |= advertised - contract.approval_profiles.keys()
-        for profile in contract.approval_profiles.values():
-            required.add(profile.required_members)
-            offers.add(profile.offer_member)
-            correlations.add(profile.correlation)
-            refusals.add(json.dumps(profile.wire_decision(ApprovalDecision.DECLINE)))
-
-    assert len(required) > 1
-    assert len(offers) > 1
-    # The observed builds state their correlation and spell their refusal in more than one
-    # way, so neither can be assumed from one build.
-    assert correlations == set(ApprovalCorrelation)
-    assert len(refusals) > 1
-    # Categories with no typed adapter at all are still discovered, and are the reason a
-    # build must not be called ready from its category titles alone.
-    assert unadaptable
-
-
 def test_a_profile_answers_only_a_decision_it_was_built_with(tmp_path: Path) -> None:
     legacy_approval_bundle(tmp_path)
     contract = load_generated_contract(tmp_path, version="fake")
@@ -6312,7 +6173,7 @@ def test_a_profile_answers_only_a_decision_it_was_built_with(tmp_path: Path) -> 
     approval = contract.approval_profile(LEGACY_COMMAND_METHOD)
 
     assert approval is not None
-    assert approval.wire_decision(ApprovalDecision.DECLINE) == "denied"
+    assert approval.wire_decision(ApprovalDecision.DECLINE) == {"denied": {"rejection": ""}}
     assert approval.semantic_decision("abort") is ApprovalDecision.CANCEL
     assert approval.semantic_decision("timed_out") is None
     assert approval.semantic_decision(cast("JsonValue", object())) is None

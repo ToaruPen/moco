@@ -218,8 +218,7 @@ DECISION_CONTRACT = one_of(
     literal("decline"),
     literal("cancel"),
 )
-# The legacy vocabulary, in the two spellings the retained builds prove. Only the refusal
-# differs: the older builds spell a plain string, the newer one an object carrying text.
+# The legacy vocabulary the current builds spell, refusal carrying rejection text.
 LEGACY_EXECPOLICY_VARIANT = obj(
     {
         "approved_execpolicy_amendment": obj(
@@ -247,24 +246,22 @@ DENIED_VARIANT = obj(
 )
 
 
-def legacy_decision_contract(*, denied_object: bool) -> _ValueContract:
-    refusal = DENIED_VARIANT if denied_object else literal("denied")
-    return one_of(
-        literal("approved"),
-        LEGACY_EXECPOLICY_VARIANT,
-        literal("approved_for_session"),
-        LEGACY_NETWORK_VARIANT,
-        refusal,
-        literal("timed_out"),
-        literal("abort"),
-    )
+LEGACY_DECISIONS = one_of(
+    literal("approved"),
+    LEGACY_EXECPOLICY_VARIANT,
+    literal("approved_for_session"),
+    literal("approved_mcp_policy_amendment"),
+    LEGACY_NETWORK_VARIANT,
+    DENIED_VARIANT,
+    literal("timed_out"),
+    literal("abort"),
+)
 
-
-LEGACY_STRING_DECISIONS = legacy_decision_contract(denied_object=False)
-LEGACY_OBJECT_DECISIONS = legacy_decision_contract(denied_object=True)
-
-# The two newer families the retained macOS bundles spell, as the loader reports them. Only
-# the generated schema decides these, so a test that needs another build states its own.
+# The generated action vocabulary: one allOf reference to disjoint string-enum branches.
+COMMAND_KIND = _ValueContract(
+    all_of=(_ValueContract(one_of=(literal("command", "writeStdin"), literal("humanCommand"))),)
+)
+# The two newer families the current builds spell, as the loader reports them.
 COMMAND_CONTRACTS: dict[str, _ValueContract] = {
     "threadId": STRING,
     "turnId": STRING,
@@ -285,6 +282,7 @@ COMMAND_CONTRACTS: dict[str, _ValueContract] = {
     ),
     "proposedExecpolicyAmendment": array_of(STRING, nullable=True),
     "proposedNetworkPolicyAmendments": array_of(NETWORK_AMENDMENT, nullable=True),
+    "kind": COMMAND_KIND,
 }
 COMMAND_WIDENING = frozenset(
     {
@@ -326,12 +324,7 @@ ONE_SHOT_WIRE: dict[ApprovalDecision, JsonValue] = {
     ApprovalDecision.DECLINE: "decline",
     ApprovalDecision.CANCEL: "cancel",
 }
-LEGACY_STRING_WIRE: dict[ApprovalDecision, JsonValue] = {
-    ApprovalDecision.ACCEPT: "approved",
-    ApprovalDecision.DECLINE: "denied",
-    ApprovalDecision.CANCEL: "abort",
-}
-LEGACY_OBJECT_WIRE: dict[ApprovalDecision, JsonValue] = {
+LEGACY_WIRE: dict[ApprovalDecision, JsonValue] = {
     ApprovalDecision.ACCEPT: "approved",
     ApprovalDecision.DECLINE: {"denied": {"rejection": ""}},
     ApprovalDecision.CANCEL: "abort",
@@ -339,7 +332,7 @@ LEGACY_OBJECT_WIRE: dict[ApprovalDecision, JsonValue] = {
 
 
 def command_profile(**overrides: object) -> ApprovalProfile:
-    """The command approval profile a macOS experimental bundle proves."""
+    """The command approval profile the current builds prove."""
     members: dict[str, object] = {
         "category": ServerRequestCategory.COMMAND_APPROVAL,
         "correlation": ApprovalCorrelation.THREAD_ITEM,
@@ -357,7 +350,7 @@ def command_profile(**overrides: object) -> ApprovalProfile:
 
 
 def file_change_profile(**overrides: object) -> ApprovalProfile:
-    """The file change approval profile a macOS bundle proves: no decision offer member."""
+    """The file change approval profile the current builds prove: no decision offer member."""
     members: dict[str, object] = {
         "category": ServerRequestCategory.FILE_CHANGE_APPROVAL,
         "correlation": ApprovalCorrelation.THREAD_ITEM,
@@ -374,20 +367,8 @@ def file_change_profile(**overrides: object) -> ApprovalProfile:
     return ApprovalProfile(**members)  # type: ignore[arg-type]
 
 
-# The kind schema before managed checkpoints, and the current one that also names them.
-COMMAND_KIND = _ValueContract(all_of=(literal("command", "writeStdin"),))
-MANAGED_CHECKPOINT_KIND = _ValueContract(
-    all_of=(_ValueContract(one_of=(literal("command", "writeStdin"), literal("humanCommand"))),)
-)
-
-
-def command_kind_contract(kind: _ValueContract = COMMAND_KIND) -> CodexProtocolContract:
-    profile = command_profile(member_contracts={**COMMAND_CONTRACTS, "kind": kind})
-    return approval_contract(profiles={COMMAND_METHOD: profile, FILE_METHOD: file_change_profile()})
-
-
-def legacy_command_profile(*, denied_object: bool = False, **overrides: object) -> ApprovalProfile:
-    """The legacy command approval profile every retained bundle still advertises."""
+def legacy_command_profile(**overrides: object) -> ApprovalProfile:
+    """The legacy command approval profile the current builds still advertise."""
     members: dict[str, object] = {
         "category": ServerRequestCategory.COMMAND_APPROVAL,
         "correlation": ApprovalCorrelation.CONVERSATION_CALL,
@@ -397,16 +378,14 @@ def legacy_command_profile(*, denied_object: bool = False, **overrides: object) 
         "argv_member": "command",
         "changes_member": None,
         "offer_member": None,
-        "decisions": dict(LEGACY_OBJECT_WIRE if denied_object else LEGACY_STRING_WIRE),
-        "decision_contract": (
-            LEGACY_OBJECT_DECISIONS if denied_object else LEGACY_STRING_DECISIONS
-        ),
+        "decisions": dict(LEGACY_WIRE),
+        "decision_contract": LEGACY_DECISIONS,
     }
     members.update(overrides)
     return ApprovalProfile(**members)  # type: ignore[arg-type]
 
 
-def legacy_file_profile(*, denied_object: bool = False, **overrides: object) -> ApprovalProfile:
+def legacy_file_profile(**overrides: object) -> ApprovalProfile:
     """The legacy file change profile, which states its own changed files."""
     members: dict[str, object] = {
         "category": ServerRequestCategory.FILE_CHANGE_APPROVAL,
@@ -417,29 +396,11 @@ def legacy_file_profile(*, denied_object: bool = False, **overrides: object) -> 
         "argv_member": None,
         "changes_member": "fileChanges",
         "offer_member": None,
-        "decisions": dict(LEGACY_OBJECT_WIRE if denied_object else LEGACY_STRING_WIRE),
-        "decision_contract": (
-            LEGACY_OBJECT_DECISIONS if denied_object else LEGACY_STRING_DECISIONS
-        ),
+        "decisions": dict(LEGACY_WIRE),
+        "decision_contract": LEGACY_DECISIONS,
     }
     members.update(overrides)
     return ApprovalProfile(**members)  # type: ignore[arg-type]
-
-
-# The retained Windows observation declares no started-at member at all, so the same two
-# families read differently there. Nothing but the effective schema decides which applies.
-WINDOWS_COMMAND_PROFILE = command_profile(
-    member_contracts={
-        name: contract for name, contract in COMMAND_CONTRACTS.items() if name != "startedAtMs"
-    },
-    required_members=CORRELATION,
-)
-WINDOWS_FILE_PROFILE = file_change_profile(
-    member_contracts={
-        name: contract for name, contract in FILE_CONTRACTS.items() if name != "startedAtMs"
-    },
-    required_members=CORRELATION,
-)
 
 
 def approval_contract(
@@ -521,7 +482,7 @@ def file_change_patch_contract(*, agent_events: bool = False) -> CodexProtocolCo
     )
 
 
-def legacy_contract(*, denied_object: bool = False) -> CodexProtocolContract:
+def legacy_contract() -> CodexProtocolContract:
     """A build advertising both the newer and the legacy alias of each required family."""
     return CodexProtocolContract(
         version="test-version",
@@ -539,8 +500,8 @@ def legacy_contract(*, denied_object: bool = False) -> CodexProtocolContract:
         approval_profiles={
             COMMAND_METHOD: command_profile(),
             FILE_METHOD: file_change_profile(),
-            LEGACY_COMMAND_METHOD: legacy_command_profile(denied_object=denied_object),
-            LEGACY_FILE_METHOD: legacy_file_profile(denied_object=denied_object),
+            LEGACY_COMMAND_METHOD: legacy_command_profile(),
+            LEGACY_FILE_METHOD: legacy_file_profile(),
         },
     )
 
@@ -706,21 +667,9 @@ def test_command_approval_review_carries_generated_params() -> None:
     assert review.decisions == _ONE_SHOT
 
 
-def test_command_approval_accepts_the_shape_without_optional_started_at() -> None:
-    """The retained Windows observation declares no `startedAtMs` property at all."""
-    contract = approval_contract(profiles={COMMAND_METHOD: WINDOWS_COMMAND_PROFILE})
-
-    review = adapt_command(command_params(startedAtMs=_OMITTED), contract=contract)
-
-    assert review.command == COMMAND
-    assert review.decisions == _ONE_SHOT
-
-
 @pytest.mark.parametrize("kind", [_OMITTED, "command"])
 def test_command_kind_retains_the_real_command_and_one_shot_review(kind: object) -> None:
-    review = adapt_command(
-        command_params(kind=kind, reason=REASON), contract=command_kind_contract()
-    )
+    review = adapt_command(command_params(kind=kind, reason=REASON), contract=approval_contract())
 
     assert (review.command, review.cwd, review.reason) == (COMMAND, CWD, REASON)
     assert thread_correlation(review) == (THREAD_ID, TURN_ID, ITEM_ID)
@@ -730,7 +679,7 @@ def test_command_kind_retains_the_real_command_and_one_shot_review(kind: object)
 
 @pytest.mark.parametrize("kind", ["writeStdin", "future", None, 1, {"type": "command"}])
 async def test_non_command_kind_never_reaches_the_reviewer(kind: JsonValue) -> None:
-    interaction = broker(command_kind_contract())
+    interaction = broker(approval_contract())
     interaction.register_approval_handlers(Registrar())
     counts = bind_pending_counts(interaction)
     connection = interaction.connect_reviewer()
@@ -748,9 +697,7 @@ async def test_non_command_kind_never_reaches_the_reviewer(kind: JsonValue) -> N
 
 @pytest.mark.parametrize("kind", [_OMITTED, "command"])
 def test_current_kind_schema_still_reviews_a_command(kind: object) -> None:
-    review = adapt_command(
-        command_params(kind=kind), contract=command_kind_contract(MANAGED_CHECKPOINT_KIND)
-    )
+    review = adapt_command(command_params(kind=kind), contract=approval_contract())
 
     assert (review.command, review.cwd) == (COMMAND, CWD)
     assert review.decisions == _ONE_SHOT
@@ -759,7 +706,7 @@ def test_current_kind_schema_still_reviews_a_command(kind: object) -> None:
 @pytest.mark.parametrize("kind", ["humanCommand", "writeStdin"])
 async def test_admitted_non_command_kind_is_refused_before_the_reviewer(kind: str) -> None:
     """A managed checkpoint moco never asked for is not shown as an ordinary command."""
-    contract = command_kind_contract(MANAGED_CHECKPOINT_KIND)
+    contract = approval_contract()
     profile = contract.approval_profile(COMMAND_METHOD)
     assert profile is not None
     assert profile.admits_member("kind", kind)
@@ -789,7 +736,7 @@ async def test_admitted_non_command_kind_is_refused_before_the_reviewer(kind: st
     ],
 )
 def test_command_kind_does_not_authorize_additional_scope(member: str, value: JsonValue) -> None:
-    contract = command_kind_contract()
+    contract = approval_contract()
     with pytest.raises(CodexSchemaError, match="scope cannot be explained"):
         adapt_command(
             command_params(kind="command", **{member: value}),
@@ -1106,19 +1053,10 @@ def test_an_unreadable_legacy_file_change_fails_closed(changes: JsonValue) -> No
         )
 
 
-@pytest.mark.parametrize(
-    ("denied_object", "wire"),
-    [
-        (False, "denied"),
-        (True, {"denied": {"rejection": ""}}),
-    ],
-)
-def test_the_legacy_refusal_uses_the_shape_that_build_proves(
-    denied_object: bool,
-    wire: JsonValue,
-) -> None:
-    """The retained builds spell the legacy refusal in two shapes; both stay answerable."""
-    contract = legacy_contract(denied_object=denied_object)
+def test_the_legacy_refusal_carries_an_empty_rejection() -> None:
+    """The current builds spell the legacy refusal as an object carrying rejection text."""
+    contract = legacy_contract()
+    wire = {"denied": {"rejection": ""}}
 
     review = adapt_approval_request(
         contract,
@@ -1132,9 +1070,8 @@ def test_the_legacy_refusal_uses_the_shape_that_build_proves(
     assert review.response_for(ApprovalDecision.ACCEPT) == {"decision": "approved"}
 
 
-@pytest.mark.parametrize("denied_object", [False, True])
-def test_a_legacy_object_refusal_survives_the_transport(denied_object: bool) -> None:
-    contract = legacy_contract(denied_object=denied_object)
+def test_a_legacy_object_refusal_survives_the_transport() -> None:
+    contract = legacy_contract()
     review = adapt_approval_request(
         contract,
         LEGACY_FILE_METHOD,
@@ -1385,7 +1322,7 @@ def test_decision_response_is_immutable() -> None:
 
 def test_a_nested_object_response_cannot_be_reached_through_the_returned_value() -> None:
     """A build answering with an object must still hand out a fresh value every time."""
-    contract = legacy_contract(denied_object=True)
+    contract = legacy_contract()
     review = adapt_approval_request(
         contract,
         LEGACY_COMMAND_METHOD,
@@ -1592,14 +1529,6 @@ def test_unknown_file_change_field_fails_closed() -> None:
 def test_missing_required_file_change_field_fails_closed(field_name: str) -> None:
     with pytest.raises(CodexSchemaError):
         adapt_file_change(file_change_params(**{field_name: _OMITTED}))
-
-
-def test_file_change_shape_without_optional_started_at_is_admitted() -> None:
-    contract = approval_contract(profiles={FILE_METHOD: WINDOWS_FILE_PROFILE})
-
-    review = adapt_file_change(file_change_params(startedAtMs=_OMITTED), contract=contract)
-
-    assert thread_correlation(review) == (THREAD_ID, TURN_ID, ITEM_ID)
 
 
 @pytest.mark.parametrize(
@@ -2154,16 +2083,8 @@ def test_file_change_explanation_without_a_correlation_value_is_rejected(
 
 
 def test_a_required_member_this_build_declares_must_be_present() -> None:
-    """The installed macOS builds require a started-at member the Windows build never has."""
     with pytest.raises(CodexSchemaError):
         adapt_command(command_params(startedAtMs=_OMITTED))
-
-
-def test_a_member_this_build_never_declares_fails_closed() -> None:
-    contract = approval_contract(profiles={COMMAND_METHOD: WINDOWS_COMMAND_PROFILE})
-
-    with pytest.raises(CodexSchemaError):
-        adapt_command(command_params(), contract=contract)
 
 
 def test_a_file_change_required_member_this_build_declares_must_be_present() -> None:
@@ -2171,43 +2092,23 @@ def test_a_file_change_required_member_this_build_declares_must_be_present() -> 
         adapt_file_change(file_change_params(startedAtMs=_OMITTED))
 
 
-def test_a_file_change_member_this_build_never_declares_fails_closed() -> None:
-    contract = approval_contract(profiles={FILE_METHOD: WINDOWS_FILE_PROFILE})
-
+def test_a_family_without_a_decision_offer_member_rejects_one_in_the_payload() -> None:
+    """Only the newer command family declares the offer member."""
     with pytest.raises(CodexSchemaError):
-        adapt_file_change(file_change_params(), contract=contract)
-
-
-def test_a_build_without_a_decision_offer_member_rejects_one_in_the_payload() -> None:
-    """Only the experimental bundles declare the offer member; a stable build never does."""
-    contract = approval_contract(
-        profiles={
-            COMMAND_METHOD: command_profile(
-                member_contracts={
-                    name: contract
-                    for name, contract in COMMAND_CONTRACTS.items()
-                    if name != "availableDecisions"
-                },
-                offer_member=None,
-            )
-        }
-    )
-
-    with pytest.raises(CodexSchemaError):
-        adapt_command(command_params(availableDecisions=["accept", "decline"]), contract=contract)
+        adapt_file_change(file_change_params(availableDecisions=["accept", "decline"]))
 
 
 @pytest.mark.parametrize(
     ("decision", "wire"),
     [
         (ApprovalDecision.ACCEPT, "approved"),
-        (ApprovalDecision.DECLINE, "denied"),
+        (ApprovalDecision.DECLINE, {"denied": {"rejection": ""}}),
         (ApprovalDecision.CANCEL, "abort"),
     ],
 )
 def test_decision_response_uses_the_wire_value_this_build_proves(
     decision: ApprovalDecision,
-    wire: str,
+    wire: JsonValue,
 ) -> None:
     review = adapt_approval_request(
         legacy_contract(),
@@ -2217,38 +2118,6 @@ def test_decision_response_uses_the_wire_value_this_build_proves(
     )
 
     assert review.response_for(decision) == {"decision": wire}
-
-
-def test_a_decision_offer_is_read_in_this_build_vocabulary() -> None:
-    offered: JsonValue = ["approved", "approved_for_session", "denied"]
-    contract = legacy_contract()
-    profile = legacy_command_profile(
-        member_contracts={
-            **LEGACY_COMMAND_CONTRACTS,
-            "availableDecisions": array_of(LEGACY_STRING_DECISIONS, nullable=True),
-        },
-        offer_member="availableDecisions",
-    )
-    contract = CodexProtocolContract(
-        version="test-version",
-        methods=contract.methods,
-        server_requests=dict(contract.server_requests),
-        unclassified_server_request_count=0,
-        experimental_schema=False,
-        approval_profiles={
-            **dict(contract.approval_profiles),
-            LEGACY_COMMAND_METHOD: profile,
-        },
-    )
-
-    review = adapt_approval_request(
-        contract,
-        LEGACY_COMMAND_METHOD,
-        legacy_command_params(availableDecisions=offered),
-        request_id=REQUEST_ID,
-    )
-
-    assert review.decisions == (ApprovalDecision.ACCEPT, ApprovalDecision.DECLINE)
 
 
 def test_a_decision_offer_from_another_build_vocabulary_fails_closed() -> None:
@@ -2760,8 +2629,7 @@ def test_an_incoherent_profile_is_rejected(overrides: dict[str, object]) -> None
     [
         # A profile that keeps one build's decision type while answering with another
         # build's vocabulary would send a value its own schema refuses.
-        (command_profile, {"decisions": dict(LEGACY_STRING_WIRE)}),
-        (command_profile, {"decisions": dict(LEGACY_OBJECT_WIRE)}),
+        (command_profile, {"decisions": dict(LEGACY_WIRE)}),
         (legacy_command_profile, {"decisions": dict(ONE_SHOT_WIRE)}),
         (legacy_file_profile, {"decisions": dict(ONE_SHOT_WIRE)}),
         # A decision this family's own vocabulary spells, but which outlives the request
@@ -2874,16 +2742,12 @@ def test_a_profile_family_combination_that_no_build_states_is_rejected(
 
 
 def test_every_supported_approval_family_builds_a_coherent_profile() -> None:
-    """The four semantic families a retained build states each construct, and stay apart."""
+    """The four semantic families the current builds state each construct, and stay apart."""
     profiles = [
         command_profile(),
         file_change_profile(),
         legacy_command_profile(),
-        legacy_command_profile(denied_object=True),
         legacy_file_profile(),
-        legacy_file_profile(denied_object=True),
-        WINDOWS_COMMAND_PROFILE,
-        WINDOWS_FILE_PROFILE,
     ]
 
     assert {(profile.category, profile.correlation) for profile in profiles} == {
@@ -2943,7 +2807,7 @@ async def test_a_decision_reaches_codex_through_the_server_request_handler() -> 
     reader = asyncio.StreamReader()
     writer = _ResponseWriter()
     peer = RpcPeer(reader, cast("asyncio.StreamWriter", writer), request_timeout=1.0)
-    contract = legacy_contract(denied_object=True)
+    contract = legacy_contract()
 
     async def handle(request: RpcServerRequest) -> JsonValue:
         assert request.method == LEGACY_COMMAND_METHOD
@@ -3132,7 +2996,7 @@ async def test_pending_count_changes_only_after_each_successful_publication_and_
     assert counts == [1, 2, 1]
     interaction.decide(connection, opened.handle, ApprovalDecision.ACCEPT)
     assert counts == [1, 2, 1, 0]
-    assert await second == {"decision": "denied"}
+    assert await second == {"decision": {"denied": {"rejection": ""}}}
     assert await first == {"decision": "accept"}
     interaction.close()
 
@@ -3450,7 +3314,9 @@ async def test_each_pending_review_holds_its_own_handle() -> None:
     assert opened.handle != other.handle
     assert pending_reviews(interaction) == 2
     interaction.decide(connection, other.handle, ApprovalDecision.DECLINE)
-    assert await asyncio.wait_for(second, STREAM_TIMEOUT) == {"decision": "denied"}
+    assert await asyncio.wait_for(second, STREAM_TIMEOUT) == {
+        "decision": {"denied": {"rejection": ""}}
+    }
     assert not first.done()
     interaction.close()
     with pytest.raises(CodexReviewError):
@@ -3471,7 +3337,7 @@ async def test_a_payload_this_build_cannot_explain_never_reaches_a_reviewer() ->
 
 
 async def test_a_decision_answers_with_the_response_this_build_proves() -> None:
-    interaction = broker(legacy_contract(denied_object=True))
+    interaction = broker(legacy_contract())
     connection = interaction.connect_reviewer()
 
     task, envelope = await published(interaction, connection, legacy_file_request())

@@ -20,17 +20,15 @@ from moco.codex.broker import (
 )
 from moco.codex.rpc import JsonValue, RpcServerRequest
 from moco.codex.schema import (
-    ApprovalCorrelation,
-    ApprovalProfile,
     CodexProtocolContract,
     ServerRequestCategory,
-    _ValueContract,
 )
 from moco.errors import CodexReviewError, CodexSchemaError
 from moco.web import reviewer as reviewer_module
 from moco.web.app import create_app
 from moco.web.review import ReviewGate
 from moco.web.reviewer import ReviewerBroker, serve_reviewer_socket
+from test_codex_approval import command_profile, file_change_profile
 
 MEDIA_TOKEN = "media-token"  # noqa: S105 - deterministic test credential
 CONTROL_SECRET = "control-secret"  # noqa: S105 - deterministic test credential
@@ -114,65 +112,10 @@ def _local_headers() -> dict[str, str]:
 
 _STREAM_END = object()
 
-_REVIEW_STRING = _ValueContract(types=frozenset({"string"}))
-_REVIEW_NULLABLE_STRING = _ValueContract(types=frozenset({"string", "null"}))
-_REVIEW_INTEGER = _ValueContract(types=frozenset({"integer"}), int64=True)
-_REVIEW_DECISION_LIST = _ValueContract(
-    types=frozenset({"array", "null"}),
-    items=_REVIEW_STRING,
-)
-
 
 def _real_interaction_contract() -> CodexProtocolContract:
     command_method = "command/approval"
     file_method = "file/approval"
-    command_profile = ApprovalProfile(
-        category=ServerRequestCategory.COMMAND_APPROVAL,
-        correlation=ApprovalCorrelation.THREAD_ITEM,
-        required_members=frozenset({"threadId", "turnId", "itemId", "startedAtMs"}),
-        absent_or_null_members=frozenset(),
-        member_contracts={
-            "threadId": _REVIEW_STRING,
-            "turnId": _REVIEW_STRING,
-            "itemId": _REVIEW_STRING,
-            "command": _REVIEW_NULLABLE_STRING,
-            "cwd": _REVIEW_NULLABLE_STRING,
-            "reason": _REVIEW_NULLABLE_STRING,
-            "startedAtMs": _REVIEW_INTEGER,
-            "availableDecisions": _REVIEW_DECISION_LIST,
-        },
-        argv_member=None,
-        changes_member=None,
-        offer_member="availableDecisions",
-        decisions={
-            ApprovalDecision.ACCEPT: "accept",
-            ApprovalDecision.DECLINE: "decline",
-            ApprovalDecision.CANCEL: "cancel",
-        },
-        decision_contract=_REVIEW_STRING,
-    )
-    file_profile = ApprovalProfile(
-        category=ServerRequestCategory.FILE_CHANGE_APPROVAL,
-        correlation=ApprovalCorrelation.THREAD_ITEM,
-        required_members=frozenset({"threadId", "turnId", "itemId", "startedAtMs"}),
-        absent_or_null_members=frozenset(),
-        member_contracts={
-            "threadId": _REVIEW_STRING,
-            "turnId": _REVIEW_STRING,
-            "itemId": _REVIEW_STRING,
-            "reason": _REVIEW_NULLABLE_STRING,
-            "startedAtMs": _REVIEW_INTEGER,
-        },
-        argv_member=None,
-        changes_member=None,
-        offer_member=None,
-        decisions={
-            ApprovalDecision.ACCEPT: "accept",
-            ApprovalDecision.DECLINE: "decline",
-            ApprovalDecision.CANCEL: "cancel",
-        },
-        decision_contract=_REVIEW_STRING,
-    )
     return CodexProtocolContract(
         version="reviewer-test",
         methods={},
@@ -182,7 +125,7 @@ def _real_interaction_contract() -> CodexProtocolContract:
         },
         unclassified_server_request_count=0,
         experimental_schema=False,
-        approval_profiles={command_method: command_profile, file_method: file_profile},
+        approval_profiles={command_method: command_profile(), file_method: file_change_profile()},
     )
 
 

@@ -24,8 +24,6 @@ from moco.codex.schema import (
     AGENT_READINESS_METHODS,
     STAGE_B_REQUIRED_SERVER_REQUEST_CATEGORIES,
     AgentEventProfile,
-    ApprovalCorrelation,
-    ApprovalDecision,
     ApprovalProfile,
     ClientMethodContract,
     CodexProtocolContract,
@@ -33,10 +31,10 @@ from moco.codex.schema import (
     ParamsKind,
     SemanticMethod,
     ServerRequestCategory,
-    _json_value_key,
     _ValueContract,
 )
 from moco.errors import CodexRpcError, CodexRpcProtocolError, CodexSchemaError
+from test_codex_approval import command_profile, file_change_profile, legacy_file_profile
 
 _OMITTED = object()
 type Action = JsonValue | BaseException
@@ -152,111 +150,17 @@ def raw_method(category: ServerRequestCategory) -> str:
     return f"raw-{category.value}"
 
 
-_STRING_CONTRACT = _ValueContract(types=frozenset({"string"}))
-_DECISION_CONTRACT = _ValueContract(
-    one_of=tuple(
-        _ValueContract(
-            types=frozenset({"string"}),
-            enum=(cast("tuple[str, str]", _json_value_key(wire)),),
-        )
-        for wire in ("accept", "decline", "cancel")
-    )
-)
 _PATCH_PROFILE = FileChangePatchProfile(
     "item/fileChange/patchUpdated",
     _ValueContract(types=frozenset({"object"})),
 )
 
 
-# The members each newer family declares beside its correlation, which differ by family
-# exactly as the generated bundles differ.
-_FAMILY_MEMBERS: dict[ServerRequestCategory, tuple[str, ...]] = {
-    ServerRequestCategory.COMMAND_APPROVAL: ("command", "cwd"),
-    ServerRequestCategory.FILE_CHANGE_APPROVAL: ("reason",),
-}
-
-
 def approval_profile(category: ServerRequestCategory) -> ApprovalProfile:
-    """One adaptable approval family, as a generated bundle would report it."""
-    return ApprovalProfile(
-        category=category,
-        correlation=ApprovalCorrelation.THREAD_ITEM,
-        required_members=frozenset({"threadId", "turnId", "itemId"}),
-        absent_or_null_members=frozenset(),
-        member_contracts=dict.fromkeys(
-            ("threadId", "turnId", "itemId", *_FAMILY_MEMBERS[category]),
-            _STRING_CONTRACT,
-        ),
-        argv_member=None,
-        changes_member=None,
-        offer_member=None,
-        decisions={
-            ApprovalDecision.ACCEPT: "accept",
-            ApprovalDecision.DECLINE: "decline",
-            ApprovalDecision.CANCEL: "cancel",
-        },
-        decision_contract=_DECISION_CONTRACT,
-    )
-
-
-def legacy_file_approval_profile() -> ApprovalProfile:
-    """One legacy file family that carries its changed files in the approval itself."""
-
-    def literal(*values: str) -> _ValueContract:
-        return _ValueContract(
-            types=frozenset({"string"}),
-            enum=tuple(cast("tuple[str, str]", _json_value_key(value)) for value in values),
-        )
-
-    nullable_string = _ValueContract(types=frozenset({"null", "string"}))
-    file_change = _ValueContract(
-        one_of=(
-            _ValueContract(
-                types=frozenset({"object"}),
-                properties={"content": _STRING_CONTRACT, "type": literal("add")},
-                required=frozenset({"content", "type"}),
-                additional_refused=True,
-            ),
-            _ValueContract(
-                types=frozenset({"object"}),
-                properties={"content": _STRING_CONTRACT, "type": literal("delete")},
-                required=frozenset({"content", "type"}),
-                additional_refused=True,
-            ),
-            _ValueContract(
-                types=frozenset({"object"}),
-                properties={
-                    "move_path": nullable_string,
-                    "type": literal("update"),
-                    "unified_diff": _STRING_CONTRACT,
-                },
-                required=frozenset({"type", "unified_diff"}),
-                additional_refused=True,
-            ),
-        )
-    )
-    return ApprovalProfile(
-        category=ServerRequestCategory.FILE_CHANGE_APPROVAL,
-        correlation=ApprovalCorrelation.CONVERSATION_CALL,
-        required_members=frozenset({"callId", "conversationId", "fileChanges"}),
-        absent_or_null_members=frozenset({"grantRoot"}),
-        member_contracts={
-            "callId": _STRING_CONTRACT,
-            "conversationId": _STRING_CONTRACT,
-            "fileChanges": _ValueContract(types=frozenset({"object"}), additional=file_change),
-            "grantRoot": nullable_string,
-            "reason": nullable_string,
-        },
-        argv_member=None,
-        changes_member="fileChanges",
-        offer_member=None,
-        decisions={
-            ApprovalDecision.ACCEPT: "approved",
-            ApprovalDecision.DECLINE: "denied",
-            ApprovalDecision.CANCEL: "abort",
-        },
-        decision_contract=literal("approved", "denied", "abort"),
-    )
+    """One adaptable approval family, as the current builds report it."""
+    if category is ServerRequestCategory.COMMAND_APPROVAL:
+        return command_profile()
+    return file_change_profile()
 
 
 def adaptable_profiles(
@@ -451,9 +355,7 @@ async def test_legacy_inline_file_approval_does_not_require_patch_evidence(
     tmp_path: Path,
 ) -> None:
     profiles = adaptable_profiles(STAGE_B_REQUIRED_SERVER_REQUEST_CATEGORIES)
-    profiles[raw_method(ServerRequestCategory.FILE_CHANGE_APPROVAL)] = (
-        legacy_file_approval_profile()
-    )
+    profiles[raw_method(ServerRequestCategory.FILE_CHANGE_APPROVAL)] = legacy_file_profile()
 
     snapshot, _ = await discover(
         tmp_path,
